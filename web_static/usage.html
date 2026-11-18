@@ -90,10 +90,8 @@ GUI app.)</p>
 
 <li><p>Nutrimatic is kind of slow sometimes, and queries can get cut off if
 they take more than 30 seconds or search more than 1,000,000 nodes.
-Certain expressions, especially involving long anagrams (more than 10-15
-parts) can give the expression parser trouble. Things which are fast in
-other engines, such as matches constrained to single words, are generally
-fast in Nutrimatic, though.</p>
+Things which are fast in other engines, such as matches constrained to single
+words, are generally fast in Nutrimatic, though.</p>
 </ul>
 
 <h2><a name="syntax">Pattern Language Syntax</a></h2>
@@ -108,7 +106,8 @@ extended regular expressions</a> (but without POSIX character classes).</p>
 is all lowercase and contains no punctuation -- only letters, numbers, and spaces.
 Most punctuation is turned into spaces, but apostrophes are simply removed, so
 "Fleur-de-lis" shows up as "fleur de lis", and "I'm Jack's total lack of
-surprise." is "im jacks total lack of surprise". Spaces are matched
+surprise." is "im jacks total lack of surprise". Accents are removed, so
+"Pokémon" is "pokemon" and "Straße" is "strasse". Spaces are matched
 automatically by default; see the section on "<a href="#syntax_quotes">quoted
 phrases</a>" below for details.</p>
 
@@ -166,9 +165,8 @@ for applying several constraints in parallel. For example,
 matches single words that contain all of "a", "b" and "c" (but in no
 particular order) and are also at least 5 letters long overall.</p>
 
-<p><b>Warning:</b> The <tt>&amp;</tt> operator can be expensive to parse. Large
-numbers (10+) of combined expressions can take exponentially long to process.
-This is not an issue in most cases.</p> 
+<p>Any number of <tt>&amp;</tt> constraints can be combined; each one only
+narrows the search.</p>
 
 <h4><a name="syntax_anagram">&lt;Anagrams&gt;</a></h4>
 
@@ -189,14 +187,11 @@ matches "anagram" but not "margana".</p>
 <p>Remember, if you want to restrict your anagram to single words, use
 "<a href="#syntax_quotes">quoted phrases</a>".</p>
 
-<p><b>Warning:</b> Anagrams, especially large or complex anagrams (more than
-10-15 letters, or using several chunks which are different but can match the
-same text, or are deeply nested), can be very slow to parse and to search.</p>
-
-<p><b>Bug:</b> The anagram algorithm isn't perfect -- when using anagrams of 
-wildcards or pieces that aren't single letters, sometimes results will be
-produced that aren't actually an anagram of the input. If you're using fancy
-anagram expressions, double-check what you get back.</p>
+<p>Anagrams are exact: every part is used exactly once, even when parts are
+wildcards or chunks that could overlap. Long anagrams (20, 30 or more letters)
+are fine to enter, though as with any loose pattern, the search may hit its
+node limit before finding the phrase you want; adding constraints like
+word lengths (<tt>&amp;"_{5} _{7}"</tt>) or known letters helps a lot.</p>
 
 <h2><a name="examples">Examples from MSPH 12(3)</a></h2>
 
@@ -328,37 +323,36 @@ the trie, allowing two words or phrases to be spliced together if they match
 the pattern. A heavy frequency penalty is added for this "reset", so that
 phrases which occur naturally are considered before such "frankenphrases".</p>
 
-<p>Because this process can involve evaluating very many nodes, and potentially
-having a very large priority queue of nodes to process, the search expression is
-converted to a
+<p>Because this process can involve evaluating very many nodes, the search
+expression is evaluated as a
 <a href="http://en.wikipedia.org/wiki/Deterministic_finite_state_machine">deterministic
-finite state machine</a> for rapid evaluation while searching. The
-<a href="http://www.openfst.org/">openfst</a> library is used to create,
-combine and optimize the finite state machine as the query is parsed.</p>
+finite state machine</a>. The full machine can be enormous (an anagram of N
+different letters needs 2^N states), so it is built lazily: each state is
+created, using
+<a href="https://en.wikipedia.org/wiki/Brzozowski_derivative">Brzozowski
+derivatives</a> of the pattern, only when the search first reaches it, and
+then remembered. States that can no longer lead to a match are detected and
+pruned. (Nutrimatic used to build the whole machine up front with
+<a href="http://www.openfst.org/">openfst</a>, which made long anagrams and
+many "&amp;" operators very slow.)</p>
 
-<p>The creation of the finite state machine can be slow with complex patterns.
-Ordinary regular expressions all compile extremely quickly, but patterns which
-include many "&amp;" operators or long anagrams (which use the "&amp;" operator
-internally for every part of the anagram) can result in large state machines:
-Processing an anagram of length N requires O(2^N) states, and if the parts of
-the anagram are themselves state machines the complexity is multiplied. If
-more than 30 CPU-seconds are consumed during this phase, the search is
-killed. Where possible, using more constrained, simpler patterns can help.</p>
+<p>To keep the queue of pending nodes small, only the most frequent unexplored
+child of each visited node is queued; its next sibling is queued when it is
+visited.</p>
 
 <p>More commonly, the search process itself can take a long time as a large
 number of nodes are visited. After 1,000,000 nodes are visited, the search is
 terminated (with the "Computation limit exceeded" message) whether or not any
 results have been shown.</p>
 
-<p>Because the search proceeds forward from the start of the answer string,
-patterns which are constrained at the beginning work much better than patterns
-which are constrained at the end. For example,
-<tt><a href="/?q=the_*">the_*</a></tt>
-gives results very quickly;
-<tt><a href="/?q=_*est">_*est</a></tt> takes a long time to return. The first
-pattern can walk the subtrie starting with "the"; the second pattern
-effectively walks every word and phrase in the index in frequency order,
-checking for each one whether it ends in "est".</p>
+<p>The search works best from the more constrained end of the pattern.
+<tt><a href="/?q=the_*">the_*</a></tt> can walk the subtrie of phrases
+starting with "the". For patterns like
+<tt><a href="/?q=_*est">_*est</a></tt>, which are constrained at the end,
+Nutrimatic searches a second, reversed copy of the index (when the server
+has one), walking backward from "est". Patterns that are loose at both ends,
+like <tt>_*est_*</tt>, still effectively walk every phrase in the index in
+frequency order, checking each one.</p>
 
 <p>Adding more constraints always helps the search -- for example, quoting
 the search string is good if you don't expect the answer to contain multiple

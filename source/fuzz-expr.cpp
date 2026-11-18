@@ -1,0 +1,246 @@
+// Differential tester: checks that the lazy expression engine (expr-lazy.cpp)
+// accepts exactly the same strings as the original OpenFST-based engine
+// (expr-*.cpp) on randomly generated expressions, and that anagrams of
+// literal chunks match a brute-force reference.
+//
+// usage: fuzz-expr [iterations] [seed]
+
+#include "index.h"
+#include "search.h"
+#include "expr.h"
+#include "expr-lazy.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <random>
+#include <string>
+#include <vector>
+
+static std::mt19937 rng;
+
+static int Rand(int n) { return std::uniform_int_distribution<int>(0, n - 1)(rng); }
+
+// Random expressions over a small alphabet, so short strings exercise them.
+static std::string GenExpr(int depth, bool quoted, bool fancy_anagrams);
+
+static std::string GenAtom(int depth, bool quoted, bool fancy_anagrams) {
+  static const char* classes[] = {
+      "a", "b", "c", "a", "b", " ", "_", ".", "-", "[ab]", "[^a]", "[a-c]",
+      "A", "C", "V", "#",
+  };
+  int choice = depth <= 0 ? 0 : Rand(10);
+  if (choice < 5) return classes[Rand(sizeof(classes) / sizeof(*classes))];
+  if (choice < 7) return "(" + GenExpr(depth - 1, quoted, fancy_anagrams) + ")";
+  if (choice < 8 && !quoted)
+    return "\"" + GenExpr(depth - 1, true, fancy_anagrams) + "\"";
+
+  std::string out = "<";
+  int parts = 1 + Rand(4);
+  for (int i = 0; i < parts; ++i) {
+    if (fancy_anagrams && Rand(3) == 0) {
+      out += "(" + GenExpr(depth - 2, quoted, fancy_anagrams) + ")";
+    } else {
+      out += "abc"[Rand(3)];
+    }
+  }
+  return out + ">";
+}
+
+static std::string GenPiece(int depth, bool quoted, bool fancy) {
+  static const char* ops[] = {"", "", "", "*", "+", "?", "{2}", "{1,2}", "{0,}"};
+  std::string atom = GenAtom(depth, quoted, fancy);
+  return atom + ops[Rand(sizeof(ops) / sizeof(*ops))];
+}
+
+static std::string GenExpr(int depth, bool quoted, bool fancy) {
+  std::string out;
+  int n = 1 + Rand(3);
+  for (int i = 0; i < n; ++i) out += GenPiece(depth, quoted, fancy);
+  if (depth > 0 && Rand(4) == 0) out += "|" + GenExpr(depth - 1, quoted, fancy);
+  if (depth > 0 && Rand(4) == 0) out += "&" + GenExpr(depth - 1, quoted, fancy);
+  return out;
+}
+
+template <class Filter>
+static bool Accepts(Filter const& f, SearchFilter::State start,
+                    std::string const& s) {
+  SearchFilter::State state = start;
+  for (char c : s)
+    if (!f.has_transition(state, c, &state)) return false;
+  return f.is_accepting(state);
+}
+
+// Does the filter consider this prefix completable? (Checks that the lazy
+// engine prunes dead ends exactly like the minimized DFA.)
+template <class Filter>
+static bool Viable(Filter const& f, SearchFilter::State start,
+                   std::string const& s) {
+  SearchFilter::State state = start;
+  for (char c : s)
+    if (!f.has_transition(state, c, &state)) return false;
+  return true;
+}
+
+static void AllStrings(std::string const& alphabet, size_t max_len,
+                       std::vector<std::string>* out) {
+  out->push_back("");
+  for (size_t i = 0; i < out->size(); ++i) {
+    if ((*out)[i].size() >= max_len) continue;
+    for (char c : alphabet) out->push_back((*out)[i] + c);
+  }
+}
+
+static int CompareWithLegacy(std::string const& expr,
+                             std::vector<std::string> const& strings) {
+  fst::StdVectorFst parsed;
+  const char* p = ParseExpr(expr.c_str(), &parsed, false);
+  LazyExprFilter lazy;
+  const char* q = lazy.Parse(expr.c_str(), false);
+  bool ok_old = (p != NULL && *p == '\0'), ok_new = (q != NULL && *q == '\0');
+  if (ok_old != ok_new) {
+    printf("PARSE MISMATCH [%s]: old %d new %d\n", expr.c_str(), ok_old, ok_new);
+    return 1;
+  }
+  if (!ok_old) return 0;
+
+  ExprFilter legacy(parsed);
+  for (std::string const& s : strings) {
+    bool a = Accepts(legacy, legacy.start(), s);
+    bool b = Accepts(lazy, lazy.start(), s);
+    bool va = Viable(legacy, legacy.start(), s);
+    bool vb = Viable(lazy, lazy.start(), s);
+    if (a != b || va != vb) {
+      printf("MISMATCH [%s] on \"%s\": old accept=%d viable=%d, "
+             "new accept=%d viable=%d\n",
+             expr.c_str(), s.c_str(), a, va, b, vb);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+// The reversed pattern (for searching a reversed index) must match exactly
+// the reversed strings.
+static int CheckReverse(std::string const& expr,
+                        std::vector<std::string> const& strings) {
+  LazyExprFilter forward, backward;
+  const char* p = forward.Parse(expr.c_str(), false);
+  if (p == NULL || *p != '\0') return 0;
+  backward.Parse(expr.c_str(), false);
+  backward.SetReversed(true);
+  for (std::string const& s : strings) {
+    std::string r(s.rbegin(), s.rend());
+    bool a = Accepts(forward, forward.start(), s);
+    bool b = Accepts(backward, backward.start(), r);
+    if (a != b) {
+      printf("REVERSE MISMATCH [%s] on \"%s\": forward %d, reversed %d\n",
+             expr.c_str(), s.c_str(), a, b);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+// Brute force: is s a concatenation of all the parts, in some order?
+static bool IsAnagram(std::string const& s, std::vector<std::string> parts) {
+  if (parts.empty()) return s.empty();
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (i > 0 && parts[i] == parts[i - 1]) continue;
+    if (s.compare(0, parts[i].size(), parts[i]) != 0) continue;
+    std::vector<std::string> rest = parts;
+    rest.erase(rest.begin() + i);
+    if (IsAnagram(s.substr(parts[i].size()), rest)) return true;
+  }
+  return false;
+}
+
+static int CheckAnagram(std::vector<std::string> const& strings) {
+  std::vector<std::string> parts;
+  int n = 1 + Rand(4);
+  std::string expr = "\"<";
+  for (int i = 0; i < n; ++i) {
+    std::string part;
+    int len = 1 + Rand(3);
+    for (int j = 0; j < len; ++j) part += "ab"[Rand(2)];
+    parts.push_back(part);
+    expr += "(" + part + ")";
+  }
+  expr += ">\"";
+  std::sort(parts.begin(), parts.end());
+
+  LazyExprFilter lazy;
+  const char* q = lazy.Parse(expr.c_str(), false);
+  if (q == NULL || *q != '\0') {
+    printf("PARSE FAIL [%s]\n", expr.c_str());
+    return 1;
+  }
+
+  fst::StdVectorFst parsed;
+  ParseExpr(expr.c_str(), &parsed, false);
+  ExprFilter legacy(parsed);
+
+  static int legacy_wrong = 0;
+  for (std::string const& s : strings) {
+    bool want = IsAnagram(s, parts);
+    bool got = Accepts(lazy, lazy.start(), s);
+    if (want != got) {
+      printf("ANAGRAM WRONG [%s] on \"%s\": want %d got %d\n",
+             expr.c_str(), s.c_str(), want, got);
+      return 1;
+    }
+    bool old = Accepts(legacy, legacy.start(), s);
+    if (old != want && legacy_wrong++ < 5) {
+      printf("(legacy engine wrong on [%s] \"%s\": says %d)\n",
+             expr.c_str(), s.c_str(), old);
+    }
+  }
+  return 0;
+}
+
+int main(int argc, char* argv[]) {
+  int iterations = argc > 1 ? atoi(argv[1]) : 2000;
+  rng.seed(argc > 2 ? atoi(argv[2]) : 1);
+
+  std::vector<std::string> strings, ab_strings;
+  AllStrings("abc ", 6, &strings);
+  AllStrings("ab", 10, &ab_strings);
+
+  int failures = 0, skipped = 0;
+  bool verbose = getenv("FUZZ_VERBOSE") != NULL;
+  for (int i = 0; i < iterations && failures < 10; ++i) {
+    // Legacy anagrams are inexact when parts can overlap, so only compare
+    // single-letter anagram parts against it.
+    std::string expr = GenExpr(3, false, false);
+    if (verbose) {
+      fprintf(stderr, "%d: %s\n", i, expr.c_str());
+      fflush(stderr);
+    }
+    // The legacy engine can take exponential time on some expressions, so
+    // run each comparison in a child process with a time limit.
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+      alarm(5);
+      _exit(CompareWithLegacy(expr, strings));
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM) {
+      ++skipped;
+    } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      ++failures;
+    }
+    failures += CheckAnagram(ab_strings);
+    failures += CheckReverse(expr, strings);
+    failures += CheckReverse(GenExpr(3, false, true), strings);
+  }
+
+  printf("%s: %d iterations, %d failures, %d skipped (legacy too slow)\n",
+         failures ? "FAIL" : "PASS", iterations, failures, skipped);
+  return failures ? 1 : 0;
+}

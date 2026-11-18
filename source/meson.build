@@ -32,13 +32,15 @@ add_project_arguments(
   language: ['cpp'],
 )
 
-fst_dep = dependency('openfst')
+# OpenFST is only used by the original (eager) expression engine, which is
+# kept as a reference implementation for fuzz-expr; find-expr doesn't need it.
+fst_dep = dependency('openfst', required: false)
 tre_dep = dependency('tre')
 xml2_dep = dependency('libxml-2.0')
 
 index_lib = library(
   'index',
-  ['index-reader.cpp', 'index-walker.cpp', 'index-writer.cpp'],
+  ['index-reader.cpp', 'index-walker.cpp', 'index-writer.cpp', 'normalize.cpp'],
 )
 
 search_lib = library(
@@ -47,30 +49,48 @@ search_lib = library(
   link_with: [index_lib],
 )
 
-expr_lib = library(
-  'expr', [
-    'expr-anagram.cpp',
-    'expr-filter.cpp',
-    'expr-intersect.cpp',
-    'expr-optimize.cpp',
-    'expr-parse.cpp'
-  ],
+lazy_expr_lib = library(
+  'lazy-expr',
+  ['expr-lazy.cpp'],
   link_with: [search_lib],
-  dependencies: fst_dep,
 )
 
 foreach p : ['remove-markup']
   executable(p, p + '.cpp', dependencies: [tre_dep, xml2_dep], install: true)
 endforeach
 
-foreach p : ['make-index', 'merge-indexes', 'dump-index', 'explore-index']
+foreach p : ['make-index', 'make-phrase-index', 'merge-indexes', 'dump-index',
+             'explore-index']
   executable(p, p + '.cpp', link_with: index_lib, install: true)
 endforeach
+
+# Wikidata dump -> phrase list for make-phrase-index (no dependencies)
+executable('extract-wikidata', 'extract-wikidata.cpp', install: true)
 
 foreach p : ['find-anagrams', 'find-phone-words']
   executable(p, p + '.cpp', link_with: search_lib, install: true)
 endforeach
 
-foreach p : ['find-expr', 'test-expr']
-  executable(p, p + '.cpp', link_with: expr_lib, dependencies: fst_dep, install: true)
-endforeach
+executable('find-expr', 'find-expr.cpp', link_with: lazy_expr_lib, install: true)
+
+test_expr = executable('test-expr', 'test-expr.cpp',
+  link_with: [lazy_expr_lib, index_lib])
+test('test-expr', test_expr)
+
+if fst_dep.found()
+  # Original OpenFST engine, kept to cross-check the lazy engine
+  fst_expr_lib = library(
+    'expr', [
+      'expr-anagram.cpp',
+      'expr-filter.cpp',
+      'expr-intersect.cpp',
+      'expr-optimize.cpp',
+      'expr-parse.cpp'
+    ],
+    link_with: [search_lib],
+    dependencies: fst_dep,
+  )
+  fuzz_expr = executable('fuzz-expr', 'fuzz-expr.cpp',
+    link_with: [fst_expr_lib, lazy_expr_lib, index_lib], dependencies: fst_dep)
+  test('fuzz-expr', fuzz_expr, args: ['300'], timeout: 600)
+endif

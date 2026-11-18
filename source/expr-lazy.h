@@ -1,0 +1,53 @@
+// Lazy pattern matcher for find-expr.
+//
+// Parses the same expression language as expr-parse.cpp, but instead of
+// building the whole automaton up front with OpenFST (which is exponential
+// for anagrams: the minimal DFA for an anagram of n distinct letters has 2^n
+// states), it builds DFA states on demand as the search reaches them, using
+// Brzozowski derivatives over hash-consed regular expression terms.
+//
+// Intersection (&) and anagrams (<...>) are first-class operators, so their
+// cost is proportional to the states the search actually visits. Anagram
+// matching is exact (each part used exactly once, in any order).
+//
+// To prune the search as aggressively as a minimized DFA would, each new
+// state gets a memoized "can this still reach a match?" check (a bounded
+// depth-first search); dead-end states are reported as having no transition.
+//
+// Include after index.h and search.h.
+
+#include <stdio.h>
+#include <memory>
+
+class LazyExprEngine;
+
+class LazyExprFilter: public SearchFilter {
+ public:
+  LazyExprFilter();
+  ~LazyExprFilter();
+
+  // Parses an expression. Returns where parsing stopped: it succeeded if the
+  // result is non-NULL and points at '\0'. With trailing_space, matches must
+  // be followed by a space (i.e. end on a word boundary), as in find-expr.
+  const char* Parse(const char* expr, bool trailing_space);
+
+  // Switches to matching reversed text (for searching a reversed index).
+  void SetReversed(bool reverse);
+
+  // True if the pattern is much more constrained at its end than at its
+  // start, so searching a reversed index would be faster.
+  bool PreferReversed() const;
+
+  State start() const { return start_state; }
+  bool is_accepting(State state) const override;
+  bool has_transition(State from, char ch, State* to) const override;
+  int quick_transition(State from, char ch) const override;
+
+  void PrintStats(FILE*) const;
+
+ private:
+  std::unique_ptr<LazyExprEngine> engine;
+  State start_state;
+  State pattern;  // parsed expression, without the trailing space
+  bool trailing_space = false;
+};

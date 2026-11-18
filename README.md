@@ -48,6 +48,13 @@ or you don't like mise...)
 
 7. Then run `conan build .` which will leave binaries in `build/`
 
+### Testing
+
+`build/test-expr` runs end-to-end pattern tests. `build/fuzz-expr [iterations]`
+cross-checks the lazy pattern engine used by `find-expr` against the original
+OpenFST-based engine (kept only for this purpose; OpenFST is otherwise
+optional) on random expressions, and checks anagrams against brute force.
+
 ### To build an index
 
 To actually use Nutrimatic, you will need to build an index from Wikipedia.
@@ -84,7 +91,46 @@ To actually use Nutrimatic, you will need to build an index from Wikipedia.
    (You can break this up by running `make-index` with different chunks of
    input data, replacing "wikipedia" with unique names each time.)
 
-4. Merge the indexes; I normally do this in two stages:
+   Accented letters are folded to plain ASCII ("Pokémon" is indexed as
+   "pokemon", "Straße" as "strasse"); older versions split words at them.
+
+4. Optionally (recommended), add the names of everything in
+   [Wikidata](https://www.wikidata.org/) (people, places, films, albums,
+   species, ...) and every English [Wiktionary](https://en.wiktionary.org/)
+   entry (inflections, idioms, phrasal verbs, ...). Puzzle answers are often
+   names and set phrases that are rarely mentioned in running text.
+
+     ```
+     wget https://dumps.wikimedia.org/wikidatawiki/entities/latest-all.json.bz2
+     bzcat latest-all.json.bz2 | build/extract-wikidata > wikidata.tsv
+
+     wget https://dumps.wikimedia.org/enwiktionary/latest/enwiktionary-latest-pages-articles.xml.bz2
+     bzcat enwiktionary-latest-pages-articles.xml.bz2 \
+       | python3 source/extract-wiktionary.py > wiktionary.tsv
+
+     build/make-phrase-index -w 5 wikidata < wikidata.tsv
+     build/make-phrase-index -w 5 wiktionary < wiktionary.tsv
+     ```
+
+   The Wikidata dump is ~100GB and extracting it takes a few hours (it's
+   mostly decompression; `lbzip2 -dc` is much faster than `bzcat`). Only
+   items with at least one Wikipedia article are kept (change with
+   `extract-wikidata -s N`), with English and language-neutral labels and
+   aliases, counted by how many Wikipedias cover them. `-w 5` multiplies
+   counts so that every name survives the frequency cutoff below; raise it
+   to rank these sources higher relative to the text.
+
+5. Optionally (recommended), build a reversed index as well, which makes
+   patterns that are constrained at the end (like `_*ology`) much faster.
+   Repeat steps 3 and 4 with `-r` and different names:
+
+     ```
+     find text -type f | xargs cat | build/make-index -r wikipedia-rev
+     build/make-phrase-index -r -w 5 wikidata-rev < wikidata.tsv
+     build/make-phrase-index -r -w 5 wiktionary-rev < wiktionary.tsv
+     ```
+
+6. Merge the indexes; I normally do this in two stages:
 
      ```
      for x in 0 1 2 3 4 5 6 7 8 9
@@ -95,14 +141,19 @@ To actually use Nutrimatic, you will need to build an index from Wikipedia.
      followed by
 
      ```
-     build/merge-indexes 5 wiki-merged.*.index wiki-merged.index
+     build/merge-indexes 5 wiki-merged.?.index wikidata.*.index \
+       wiktionary.*.index wiki-merged.index
      ```
 
    There's nothing magical about this 10-batch approach, you can use
    any strategy you like. The 2 and 5 numbers are phrase frequency cutoffs
    (how many times a string must occur to be included).
 
-5. Enjoy your new index:
+   Merge the reversed indexes the same way into `wiki-merged.rev.index`
+   (the name matters: `find-expr` uses `NAME.rev.index` automatically when
+   it exists next to `NAME.index`, or pass it with `-r`).
+
+7. Enjoy your new index:
 
      ```
      build/find-expr wiki-merged.index '<aciimnrttu>'

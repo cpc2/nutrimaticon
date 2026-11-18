@@ -1,8 +1,7 @@
 #include "index.h"
 #include "search.h"
-#include "expr.h"
-
-#include "fst/concat.h"
+#include "expr-lazy.h"
+#include "normalize.h"
 
 #include <algorithm>
 #include <string>
@@ -10,10 +9,13 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-using namespace fst;
-
-static void TestIndex(const char *expr, const char *yes, const char *no) {
+// Builds a tiny index containing yes and no, and checks that searching it
+// for expr finds yes (or nothing, if yes is NULL) and not no. With reversed,
+// does the same with a reversed index and the reversed pattern.
+static void TestIndexDirection(const char *expr, const char *yes,
+                               const char *no, bool reversed) {
   // Write index
 
   FILE *fp = fopen("test-expr.index", "wb");
@@ -26,21 +28,26 @@ static void TestIndex(const char *expr, const char *yes, const char *no) {
   std::vector<std::string> str;
   if (yes != NULL) str.push_back(yes);
   if (no != NULL) str.push_back(no);
+  if (reversed) for (std::string& s : str) s = ReverseNormalized(s);
   std::sort(str.begin(), str.end());
   for (size_t i = 0; i < str.size(); ++i) writer.next(str[i].c_str(), 0, 1);
   writer.next(NULL, 0, 0);
   fclose(fp);
 
-  // Parse expression
+  // Parse expression (a final space means "followed by a word break")
 
-  if (getenv("DEBUG_FST") != NULL) fprintf(stderr, "### [%s]\n", expr);
+  std::string pattern(expr);
+  bool trailing_space = !pattern.empty() && pattern.back() == ' ';
+  if (trailing_space) pattern.pop_back();
 
-  StdVectorFst fst;
-  const char *p = ParseExpr(expr, &fst, false);
+  LazyExprFilter filter;
+  const char *p = filter.Parse(pattern.c_str(), trailing_space);
   if (p == NULL || *p != '\0') {
     fprintf(stderr, "FAIL: can't parse \"%s\"\n", p ? p : expr);
     exit(1);
   }
+  filter.SetReversed(reversed);
+  const char* dir = reversed ? "reversed" : "forward";
 
   // Read index
 
@@ -51,39 +58,36 @@ static void TestIndex(const char *expr, const char *yes, const char *no) {
   }
 
   IndexReader reader(fp);
-  ExprFilter filter(fst);
   SearchDriver sd(&reader, &filter, filter.start(), 1e-6);
   sd.next();
 
   // Verify results
 
-  if (sd.text == NULL && yes == NULL) {
-    if (getenv("DEBUG_FST") != NULL) fprintf(stderr, "-> NULL (ok)\n");
-    return;
-  }
-
-  if (sd.text == NULL) {
-    fprintf(stderr, "FAIL: [%s] -> NULL (expected \"%s\")\n", expr, yes);
-    exit(1);
-  }
-
-  if (yes == NULL) {
-    fprintf(stderr, "FAIL: [%s] -> \"%s\" (expected NULL)\n", expr, sd.text);
-    exit(1);
-  }
-
-  if (strcmp(yes, sd.text)) {
-    fprintf(stderr, "FAIL: [%s] -> \"%s\" (expected \"%s\")\n", expr, sd.text, yes);
-    exit(1);
-  }
-
-  if (getenv("DEBUG_FST") != NULL) fprintf(stderr, "-> \"%s\" (ok)\n", yes);
-
+  std::string found;
   if (sd.text != NULL) {
+    found = sd.text;
+    if (reversed) found = ReverseNormalized(found);
+  }
+
+  if (sd.text == NULL && yes == NULL) {
+    // ok
+  } else if (sd.text == NULL) {
+    fprintf(stderr, "FAIL: [%s] %s -> NULL (expected \"%s\")\n", expr, dir,
+            yes);
+    exit(1);
+  } else if (yes == NULL) {
+    fprintf(stderr, "FAIL: [%s] %s -> \"%s\" (expected NULL)\n", expr, dir,
+            found.c_str());
+    exit(1);
+  } else if (found != yes) {
+    fprintf(stderr, "FAIL: [%s] %s -> \"%s\" (expected \"%s\")\n", expr, dir,
+            found.c_str(), yes);
+    exit(1);
+  } else {
     double score = sd.score;
     sd.next();
     if (sd.text != NULL && sd.score >= score) {
-      fprintf(stderr, "FAIL: [%s] -> \"%s\" (extra)\n", expr, sd.text);
+      fprintf(stderr, "FAIL: [%s] %s -> \"%s\" (extra)\n", expr, dir, sd.text);
       exit(1);
     }
   }
@@ -92,7 +96,33 @@ static void TestIndex(const char *expr, const char *yes, const char *no) {
   remove("test-expr.index");
 }
 
+static void TestIndex(const char *expr, const char *yes, const char *no) {
+  TestIndexDirection(expr, yes, no, false);
+  TestIndexDirection(expr, yes, no, true);
+}
+
+static void TestNormalize(const char* in, const char* want) {
+  std::string got = NormalizeText(in, strlen(in));
+  if (got != want) {
+    fprintf(stderr, "FAIL: normalize \"%s\" -> \"%s\" (expected \"%s\")\n",
+            in, got.c_str(), want);
+    exit(1);
+  }
+}
+
 int main(int argc, char *argv[]) {
+  TestNormalize("Hello, World!", "hello world ");
+  TestNormalize("  Pok\u00e9mon  Beyonc\u00e9 ", "pokemon beyonce ");
+  TestNormalize("Stra\u00dfe \u00c6sir na\u00efve", "strasse aesir naive ");
+  TestNormalize("Jack's rock \u2019n\u2019 roll", "jacks rock n roll ");
+  TestNormalize("e\u0301tude", "etude ");  // decomposed accent
+  TestNormalize("\u0141\u00f3d\u017a \u00deor", "lodz thor ");
+  TestNormalize("Coca-Cola\u2122 \u00bd", "coca cola ");
+  TestNormalize("\u041c\u043e\u0441\u043a\u0432\u0430 x\xff\xfe" "9",
+                "x 9 ");  // other scripts and invalid UTF-8
+  TestNormalize("", "");
+  TestNormalize("--", "");
+
   TestIndex(
       "foo&bar",
       NULL,
@@ -142,6 +172,46 @@ int main(int argc, char *argv[]) {
       "<het><ral><seg><tan><rut><bla><oody><afl><ndi><cin><awe><ter> ",
       "the largest natural body of land in ice water ",
       "the largest natural body of water in iceland ");
+
+  // Anagrams are exact: parts are used exactly once each, even when they
+  // could overlap (the old FST construction got some of these wrong).
+  TestIndex(
+      "\"<(ab)_>\" ",
+      "xab ",
+      "abab ");
+
+  TestIndex(  // the old engine matched "ramage" here
+      "\"<(ag)(m)(ra)__>\" ",
+      "anagram ",
+      "ramage ");
+
+  TestIndex(  // ...and "aaab" here
+      "\"<(a)(aa)(b)(ab)>\" ",
+      "aaabab ",
+      "aaab ");
+
+  // Long anagrams are built lazily, so they don't blow up.
+  TestIndex(
+      "<packmyboxwithfivedozenliquorjugs> ",
+      "pack my box with five dozen liquor jugs ",
+      "pack my box with five dozen liquor jug ");
+
+  TestIndex(
+      "<abcdefghijklmnopqrstuvwxyz>&\"_* _* _* _* _* _* _* _*\" ",
+      "mr jock tv quiz phd bags few lynx ",
+      "mr jock tv quiz phd bags fewer lynx ");
+
+  // Patterns constrained at the end (searched backward when a reversed
+  // index is available).
+  TestIndex(
+      "_*ology ",
+      "biology ",
+      "biologic ");
+
+  TestIndex(
+      "\"_* _*ing\" ",
+      "there being ",
+      "there beings ");
 
   return 0;
 }
