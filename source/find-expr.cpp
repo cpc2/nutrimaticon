@@ -82,8 +82,23 @@ int main(int argc, char *argv[]) {
   if (getenv("NUTRIMATIC_DEBUG") != NULL)
     fprintf(stderr, "searching %s\n", backward ? "backward" : "forward");
 
+  // Splicing phrases the index doesn't contain whole (see SearchDriver).
+  // NUTRIMATIC_SPLICE=root restores the original root-only splicing; the
+  // other variables are for tuning experiments (see eval-ranking.py).
+  auto env_double = [](const char* name, double def) {
+    const char* v = getenv(name);
+    return (v != NULL && *v != '\0') ? atof(v) : def;
+  };
+  const double root_penalty = env_double("NUTRIMATIC_RESTART", 1e-6);
+  const double context_penalty = env_double("NUTRIMATIC_SPLICE_PENALTY", 1e-2);
+  // (Longer contexts ranked no better in eval-ranking.py, and cost more.)
+  const int context_order = (int) env_double("NUTRIMATIC_SPLICE_ORDER", 1);
+  const char* splice = getenv("NUTRIMATIC_SPLICE");
+  const bool use_context = !(splice != NULL && !strcmp(splice, "root"));
+
   IndexReader reader(fp);
-  SearchDriver driver(&reader, &filter, filter.start(), 1e-6);
+  SearchDriver driver(&reader, &filter, filter.start(), root_penalty);
+  if (use_context) driver.set_context_splicing(context_penalty, context_order);
   PrintAll(&driver, backward);
   if (getenv("NUTRIMATIC_DEBUG") != NULL) filter.PrintStats(stderr);
   return 0;

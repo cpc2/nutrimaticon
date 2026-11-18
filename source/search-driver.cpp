@@ -167,16 +167,82 @@ bool SearchDriver::step() {
     }
   }
 
-  if (restart > 0.0 && ch == ' ' && node != reader->root()) {
+  if (ch == ' ' && !(me.bits & FLAG_SPLICE) && node != reader->root())
+    push_splices(next, node, count, state);
+
+  return false;
+}
+
+// After a word ends, the text so far can be followed by another phrase that
+// the index doesn't have joined to it. Queue continuations from the root
+// (any phrase, scaled by its overall frequency) and, with context splicing,
+// from the nodes for the last few words (scaled by how often those words
+// are followed by it), each with a penalty for the splice.
+void SearchDriver::push_splices(Entry const& from, IndexReader::Node node,
+                                int64_t count, SearchFilter::State state) {
+  if (restart > 0.0) {
     Entry again;
-    again.scale = next.scale * count / reader->count() * restart;
-    again.kid = add_kid(reader->count(), reader->root(), ch,
-                        FLAG_LAST | FLAG_KEEP_STATE);
+    again.scale = from.scale * count / reader->count() * restart;
+    again.kid = add_kid(reader->count(), reader->root(), ' ',
+                        FLAG_LAST | FLAG_KEEP_STATE | FLAG_SPLICE);
     again.priority = again.scale * reader->count();
-    again.crumb = next.crumb;
+    again.crumb = from.crumb;
     again.state = state;
     push(again);
   }
 
-  return false;
+  if (context_penalty <= 0.0 || context_order <= 0) return;
+
+  // The last context_order words, from the breadcrumbs (newest first).
+  std::string recent;
+  int words = 0;
+  for (int i = from.crumb; i >= 0; i = crumbs[i].parent) {
+    char c = crumbs[i].ch;
+    if (c == '\0') break;
+    if (c == ' ' && ++words >= context_order) break;
+    recent += c;
+  }
+  std::reverse(recent.begin(), recent.end());
+  recent += ' ';
+
+  // Continue from the longest word suffix the index knows ("of blood ",
+  // else "blood "), other than where the search already is. (Shorter
+  // contexts too would mostly re-explore the same continuations.)
+  for (size_t start = 0; start < recent.size();) {
+    Context c;
+    if (find_context(recent.substr(start), &c) && c.node != node) {
+      Entry again;
+      again.scale = from.scale * count / c.count * context_penalty;
+      again.kid = add_kid(c.count, c.node, ' ',
+                          FLAG_LAST | FLAG_KEEP_STATE | FLAG_SPLICE);
+      again.priority = again.scale * c.count;
+      again.crumb = from.crumb;
+      again.state = state;
+      push(again);
+      break;
+    }
+    start = recent.find(' ', start) + 1;
+  }
+}
+
+bool SearchDriver::find_context(std::string const& words, Context* out) {
+  auto found = contexts.find(words);
+  if (found == contexts.end()) {
+    Context c = {reader->root(), reader->count()};
+    for (char ch : words) {
+      if (c.node == (IndexReader::Node) -1) break;
+      lookup.clear();
+      reader->children(c.node, c.count, ch, ch, &lookup);
+      if (lookup.empty()) {
+        c.node = (IndexReader::Node) -1;
+        break;
+      }
+      c.node = lookup[0].next;
+      c.count = lookup[0].count;
+    }
+    if (contexts.size() >= 200000) contexts.clear();  // bound memory
+    found = contexts.emplace(words, c).first;
+  }
+  *out = found->second;
+  return out->node != (IndexReader::Node) -1;
 }

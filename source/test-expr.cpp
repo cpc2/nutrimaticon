@@ -13,9 +13,11 @@
 
 // Builds a tiny index containing yes and no, and checks that searching it
 // for expr finds yes (or nothing, if yes is NULL) and not no. With reversed,
-// does the same with a reversed index and the reversed pattern.
+// does the same with a reversed index and the reversed pattern; with
+// context, with context splicing on (as find-expr runs).
 static void TestIndexDirection(const char *expr, const char *yes,
-                               const char *no, bool reversed) {
+                               const char *no, bool reversed,
+                               bool context) {
   // Write index
 
   FILE *fp = fopen("test-expr.index", "wb");
@@ -59,6 +61,7 @@ static void TestIndexDirection(const char *expr, const char *yes,
 
   IndexReader reader(fp);
   SearchDriver sd(&reader, &filter, filter.start(), 1e-6);
+  if (context) sd.set_context_splicing(1e-2, 3);
   sd.next();
 
   // Verify results
@@ -97,8 +100,10 @@ static void TestIndexDirection(const char *expr, const char *yes,
 }
 
 static void TestIndex(const char *expr, const char *yes, const char *no) {
-  TestIndexDirection(expr, yes, no, false);
-  TestIndexDirection(expr, yes, no, true);
+  for (bool context : {false, true}) {
+    TestIndexDirection(expr, yes, no, false, context);
+    TestIndexDirection(expr, yes, no, true, context);
+  }
 }
 
 static void TestNormalize(const char* in, const char* want) {

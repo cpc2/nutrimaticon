@@ -55,6 +55,13 @@ cross-checks the lazy pattern engine used by `find-expr` against the original
 OpenFST-based engine (kept only for this purpose; OpenFST is otherwise
 optional) on random expressions, and checks anagrams against brute force.
 
+`source/eval-ranking.py` measures result ranking: given a list of known
+puzzle answers (e.g. [past MIT Mystery Hunt answers](https://github.com/dgulotta/mh_answers)),
+it runs partial-fill and anagram queries for each and reports where the
+answer ranks, separately for single words, phrases the index contains, and
+"novel" phrases that have to be spliced together. Use it to check that a
+change to scoring, sources or weights actually helps.
+
 ### To build an index
 
 To actually use Nutrimatic, you will need to build an index from Wikipedia.

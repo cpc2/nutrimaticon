@@ -1,6 +1,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -44,6 +45,16 @@ class SearchDriver {
   bool step();
   void next() { while (!step()) ; }
 
+  // Splicing phrases the index doesn't contain whole: after each word, the
+  // search can also continue from the index node for the last 1..max_order
+  // words (so what follows is judged by how often text continues that
+  // way), with this penalty per splice, besides restarting from scratch
+  // (the root) with the restart penalty. Off (0) by default.
+  void set_context_splicing(double penalty, int max_order) {
+    context_penalty = penalty;
+    context_order = max_order;
+  }
+
   // Diagnostics
   size_t queue_size() const { return heap.size(); }
   size_t arena_size() const { return arena_used; }
@@ -58,6 +69,7 @@ class SearchDriver {
   static const uint64_t NODE_MASK = (uint64_t(1) << 48) - 1;
   static const uint64_t FLAG_LAST = uint64_t(1) << 56;
   static const uint64_t FLAG_KEEP_STATE = uint64_t(1) << 57;
+  static const uint64_t FLAG_SPLICE = uint64_t(1) << 58;  // just restarted
 
   // A queue entry: the best not-yet-visited child of some expanded node.
   struct Entry {
@@ -84,6 +96,12 @@ class SearchDriver {
   void push(Entry const&);
   void pop();
 
+  // Looks up the index node for a word sequence (ending in a space).
+  struct Context { IndexReader::Node node; int64_t count; };
+  bool find_context(std::string const& words, Context* out);
+  void push_splices(Entry const& from, IndexReader::Node node, int64_t count,
+                    SearchFilter::State state);
+
   std::vector<Entry> heap;  // 4-ary max-heap on priority
   std::vector<std::unique_ptr<Kid[]>> chunks;
   uint64_t arena_used;
@@ -94,6 +112,10 @@ class SearchDriver {
   const IndexReader* const reader;
   const SearchFilter* const filter;
   const double restart;
+  double context_penalty = 0;
+  int context_order = 0;
+  std::unordered_map<std::string, Context> contexts;
+  std::vector<IndexReader::Choice> lookup;
 };
 
 // Prints results as "score text" lines, with "# count" progress lines every
