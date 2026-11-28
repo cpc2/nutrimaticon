@@ -83,8 +83,14 @@ int main(int argc, char *argv[]) {
     fprintf(stderr, "searching %s\n", backward ? "backward" : "forward");
 
   // Splicing phrases the index doesn't contain whole (see SearchDriver).
-  // NUTRIMATIC_SPLICE=root restores the original root-only splicing; the
-  // other variables are for tuning experiments (see eval-ranking.py).
+  // Context splicing is off by default: in eval-ranking.py it helped a
+  // little when word lengths are known, but hurt queries without word
+  // breaks (the most common final step in real hunts), by making it cheap
+  // to split off junk single letters. On the full English Wikipedia index,
+  // novel answers from real hunt solutions ranked first 92.7% of the time
+  // with root splicing and 78.0% with context splicing.
+  // NUTRIMATIC_SPLICE=context turns it on; the other variables are for
+  // tuning experiments.
   auto env_double = [](const char* name, double def) {
     const char* v = getenv(name);
     return (v != NULL && *v != '\0') ? atof(v) : def;
@@ -94,7 +100,7 @@ int main(int argc, char *argv[]) {
   // (Longer contexts ranked no better in eval-ranking.py, and cost more.)
   const int context_order = (int) env_double("NUTRIMATIC_SPLICE_ORDER", 1);
   const char* splice = getenv("NUTRIMATIC_SPLICE");
-  const bool use_context = !(splice != NULL && !strcmp(splice, "root"));
+  const bool use_context = (splice != NULL && !strcmp(splice, "context"));
 
   IndexReader reader(fp);
   SearchDriver driver(&reader, &filter, filter.start(), root_penalty);

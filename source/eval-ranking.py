@@ -6,7 +6,10 @@ ones solvers run, and records where the answer ranks among find-expr's
 results:
 
   partial   word lengths with ~40% of letters revealed: "s__ t_ s_y"
-  anagram   the letters plus the word lengths: <aeksst y>&"_{3} _{2} _{3}"
+  anagram   the letters plus the word lengths: <aeksstoy>&"_{3} _{2} _{3}"
+  letters   ~70% of letters in order, word breaks unknown: s_a_o__y
+  scramble  the letters alone, word breaks unknown: <aeksstoy>
+  segment   all the letters in order, word breaks unknown: seatosky
 
 Answers are grouped by how the index knows them: single words, phrases it
 contains whole ("seen"), and phrases it can only build by splicing shorter
@@ -17,6 +20,9 @@ phrases together ("novel") -- the hard case for ranking.
 
 Answer files have one answer per line; anything after a comma or tab is
 ignored (the format of github.com/dgulotta/mh_answers).
+
+With --cases FILE, runs real queries instead: one "answer<TAB>query<TAB>
+source" line per case, e.g. the letters a solver actually extracted.
 """
 
 import argparse
@@ -68,6 +74,38 @@ def anagram_query(answer):
     return '<%s>&"%s"' % (letters, lengths)
 
 
+def letters_query(answer, rng, reveal=0.7):
+    # Extracted letters in order, some missing, word breaks unknown.
+    return "".join(c if rng.random() < reveal else "_"
+                   for c in answer.replace(" ", ""))
+
+
+def scramble_query(answer):
+    # Letters to anagram, word breaks unknown.
+    return "<%s>" % "".join(sorted(answer.replace(" ", "")))
+
+
+def segment_query(answer):
+    # All the extracted letters, word breaks unknown (the most common final
+    # step in Mystery Hunt solutions: e.g. BOARTHORAX -> "boar thorax").
+    return answer.replace(" ", "")
+
+
+QUERY_TYPES = ("partial", "anagram", "letters", "scramble", "segment")
+
+
+def make_queries(answer, types):
+    rng = random.Random(answer)  # same queries whatever the sample
+    queries = {
+        "partial": partial_query(answer, rng),
+        "anagram": anagram_query(answer),
+        "letters": letters_query(answer, rng),
+        "scramble": scramble_query(answer),
+        "segment": segment_query(answer),
+    }
+    return [(t, queries[t]) for t in types]
+
+
 def run(args, query, nodes, extra_env=None):
     env = dict(os.environ, NUTRIMATIC_MAX_NODES=str(nodes))
     env.update(extra_env or {})
@@ -110,20 +148,35 @@ def main():
     parser.add_argument("--nodes", type=int, default=1000000)
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--details", help="write per-query ranks to this TSV")
-    parser.add_argument("answers", nargs="+")
+    parser.add_argument("--types", default=",".join(QUERY_TYPES),
+                        help="query types: " + ", ".join(QUERY_TYPES))
+    parser.add_argument("--cases",
+                        help="TSV of real cases (answer, query, ...) to run "
+                             "instead of generating queries from answers")
+    parser.add_argument("answers", nargs="*")
     args = parser.parse_args()
 
-    answers = load_answers(args.answers)
-    rng = random.Random(args.seed)
-    if args.sample and args.sample < len(answers):
-        answers = rng.sample(answers, args.sample)
+    if args.cases:
+        cases = collections.defaultdict(list)
+        for line in open(args.cases, encoding="utf-8"):
+            if line.startswith("#") or not line.strip():
+                continue
+            fields = line.rstrip("\n").split("\t")
+            cases[normalize(fields[0])].append(("real", fields[1]))
+        answers = sorted(cases)
+        types = ["real"]
+    else:
+        answers = load_answers(args.answers)
+        rng = random.Random(args.seed)
+        if args.sample and args.sample < len(answers):
+            answers = rng.sample(answers, args.sample)
+        types = args.types.split(",")
 
     def evaluate(answer):
-        qrng = random.Random(answer)  # same queries whatever the sample
         kind = classify(args, answer)
+        queries = cases[answer] if args.cases else make_queries(answer, types)
         out = []
-        for qtype, query in (("partial", partial_query(answer, qrng)),
-                             ("anagram", anagram_query(answer))):
+        for qtype, query in queries:
             out.append((answer, kind, qtype, query,
                         rank_of(answer, run(args, query, args.nodes))))
         return out
@@ -144,7 +197,7 @@ def main():
     print(f"{len(answers)} answers, {args.nodes} node limit\n")
     print(f"{'query':8} {'answers':8} {'n':>5} {'found':>6} {'top1':>6} "
           f"{'top10':>6} {'top100':>6} {'MRR':>6}")
-    for qtype in ("partial", "anagram"):
+    for qtype in types:
         for kind in ("word", "seen", "novel", "all"):
             ranks = groups[(qtype, kind)]
             if not ranks:

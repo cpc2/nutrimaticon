@@ -321,10 +321,7 @@ next best node in the queue and continues the process.</p>
 the children of that node, the search algorithm also continues at the root of
 the trie, allowing two words or phrases to be spliced together if they match
 the pattern. A heavy frequency penalty is added for this "reset", so that
-phrases which occur naturally are considered before such "frankenphrases".
-The search also continues from the node for the last word, so what comes
-next is judged by how often it follows that word: "sea to say" (where "to
-say" is common) ranks well above "sea to sly".</p>
+phrases which occur naturally are considered before such "frankenphrases".</p>
 
 <p>Because this process can involve evaluating very many nodes, the search
 expression is evaluated as a
