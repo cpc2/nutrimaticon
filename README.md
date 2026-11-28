@@ -1,8 +1,24 @@
 # The source for [Nutrimatic](http://nutrimatic.org/)
 
+### Build from source with system packages (Debian/Ubuntu)
+
+```
+sudo apt install build-essential meson ninja-build pkg-config libtre-dev libxml2-dev
+meson setup build source --buildtype=release
+ninja -C build && meson test -C build
+```
+
+This leaves the binaries in `build/`. OpenFST is optional: it's only needed
+for `fuzz-expr` (see Testing), which is built when pkg-config finds an
+`openfst` package.
+
 ### Build from source (the easy scripted way)
 
 (If this doesn't work for you, see the manual steps below.)
+
+On very new systems (e.g. Ubuntu 26.04, with glibc 2.43), the Conan route
+currently fails while building gettext, which ConanCenter's recipe for the
+`tre` library uses as a build tool; use the system packages above instead.
 
 1. You'll need a working C++ build system; for Debian/Ubuntu:
    ```
@@ -32,8 +48,8 @@ or you don't like mise...)
 3. You probably want to set up a
    [Python venv](https://docs.python.org/3/library/venv.html)
 
-4. Install [Conan](https://docs.conan.io/2/), [CMake](https://cmake.org/), etc:
-   `pip install -r dev_requirements.txt`
+4. Install [Conan](https://docs.conan.io/2/) and [CMake](https://cmake.org/):
+   `pip install conan==2.34.0 cmake==3.28.3`
 
 5. Configure Conan to build on your machine (if you haven't already)
    ```
@@ -60,11 +76,39 @@ puzzle answers (e.g. [past MIT Mystery Hunt answers](https://github.com/dgulotta
 it runs partial-fill and anagram queries for each and reports where the
 answer ranks, separately for single words, phrases the index contains, and
 "novel" phrases that have to be spliced together. Use it to check that a
-change to scoring, sources or weights actually helps.
+change to scoring, sources or weights actually helps. Query types (`--types`)
+cover partial fills, anagrams with and without word lengths, and letter
+strings with unknown word breaks; `--cases FILE` runs real queries instead
+(one `answer<TAB>query<TAB>source` line each, e.g. the letters a solver
+actually extracted, taken from published solutions).
+
+`tools/benchmark.sh INDEX tools/bench-queries.txt FIND-EXPR...` compares the
+speed and memory use of `find-expr` builds on the same index.
 
 ### To build an index
 
 To actually use Nutrimatic, you will need to build an index from Wikipedia.
+
+#### The scripted way
+
+```
+tools/build-index.sh /path/to/big/disk/nutrimatic
+```
+
+This downloads the latest English Wikipedia, Wikidata and English Wiktionary
+dumps, checks them, and does all the steps below, ending with
+`final/wiki.index` and `final/wiki.rev.index` (about 1.5 GB each). It needs
+about 335 GB of disk space, mostly for the dumps (~185 GB) and intermediate
+files, which can be deleted afterwards. Besides the download, expect several
+hours of processing on a 16-core machine. Run it with no arguments for the
+settings (parallelism, mirrors, dump dates). It can be stopped at any time:
+run the same command again and it picks up where it left off.
+
+If the work directory is on a hard drive, set `STAGE` to a directory on an
+SSD with ~15 GB free: merging hundreds of index pieces directly from a hard
+drive (an SMR one especially) is limited by seeking and can be 10x slower.
+
+#### By hand
 
 1. Download the latest Wikipedia database dump (this is a ~20GB file!):
 

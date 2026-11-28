@@ -48,7 +48,8 @@ else:
     exit(1)
 
 print(f"\n➡️ Python setup (pip packages)")
-py_packages = ["conan==2.15.1", "cmake==3.28.3", "pykg-config==1.3.0"]
+# (conan 2.15 doesn't know GCC 15)
+py_packages = ["conan==2.34.0","cmake==3.28.3", "pykg-config==1.3.0"]
 run_shell("python3", "-m", "pip", "install", *py_packages)
 
 # Link 'pkg-config' to 'pykg-config.py' to avoid relying on system pkg-config

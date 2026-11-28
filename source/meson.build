@@ -3,6 +3,9 @@ project(
   version: '0.1',
   default_options: [
     'cpp_std=c++17',
+    # The internal libraries rely on static linking (which Conan's toolchain
+    # also selects): shared ones don't pass their own dependencies on.
+    'default_library=static',
     'warning_level=3',
     'werror=true',
   ],
