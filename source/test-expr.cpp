@@ -218,5 +218,37 @@ int main(int argc, char *argv[]) {
       "there being ",
       "there beings ");
 
+  // Pattern words: inside =...=, the same letter is always the same letter
+  // and different letters are different letters.
+  TestIndex(
+      "\"=abccba=\" ",
+      "redder ",
+      "mammam ");  // a and c would both be m
+
+  TestIndex(
+      "\"=abcdb=\" ",
+      "union ",
+      "eerie ");  // a and b would both be e
+
+  TestIndex(
+      "\"=abcd= =dcba=\" ",
+      "evil live ",
+      "evil love ");
+
+  TestIndex(  // with a literal letter and an enumeration
+      "\"=ab=x=ba=\"&_{5} ",
+      "sexes ",
+      "eexee ");
+
+  TestIndex(  // inside an anagram: "=aa=" is a doubled letter
+      "\"<=aa=pl>\" ",
+      "pool ",
+      "plop ");
+
+  TestIndex(  // shared across blocks, unquoted (spaces anywhere)
+      "=ab= =ba= ",
+      "no on ",
+      "no no ");
+
   return 0;
 }

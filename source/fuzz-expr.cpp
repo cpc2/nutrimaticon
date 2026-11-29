@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -114,6 +115,9 @@ static int CompareWithLegacy(std::string const& expr,
     bool b = Accepts(lazy, lazy.start(), s);
     bool va = Viable(legacy, legacy.start(), s);
     bool vb = Viable(lazy, lazy.start(), s);
+    // A liveness check that ran out of budget keeps a dead end (by design:
+    // weaker pruning instead of hanging).
+    if (!va && vb && lazy.LivenessGiveups() > 0) vb = false;
     if (a != b || va != vb) {
       printf("MISMATCH [%s] on \"%s\": old accept=%d viable=%d, "
              "new accept=%d viable=%d\n",
@@ -202,6 +206,131 @@ static int CheckAnagram(std::vector<std::string> const& strings) {
   return 0;
 }
 
+// Pattern-word blocks: random expressions with =...= blocks whose letters
+// are variables, checked against brute force over every assignment of
+// distinct letters to the variables (substituted into the expression text,
+// which leaves an expression without variables).
+static std::string GenBlockExpr(int depth, bool quoted);
+
+static std::string GenBlockAtom(int depth, bool quoted) {
+  static const char* atoms[] = {"a", "b", "c", "d", "a", "b", "_", " ", "A", "-"};
+  int choice = depth <= 0 ? 0 : Rand(8);
+  if (choice < 6) return atoms[Rand(sizeof(atoms) / sizeof(*atoms))];
+  if (choice < 7) return "(" + GenBlockExpr(depth - 1, quoted) + ")";
+  std::string out = "<";
+  int parts = 1 + Rand(3);
+  for (int i = 0; i < parts; ++i) out += "abc"[Rand(3)];
+  return out + ">";
+}
+
+static std::string GenBlockExpr(int depth, bool quoted) {
+  static const char* ops[] = {"", "", "", "", "*", "?", "{2}"};
+  std::string out;
+  int n = 1 + Rand(4);
+  for (int i = 0; i < n; ++i)
+    out += GenBlockAtom(depth, quoted) + ops[Rand(sizeof(ops) / sizeof(*ops))];
+  if (depth > 0 && Rand(5) == 0) out += "|" + GenBlockExpr(depth - 1, quoted);
+  if (depth > 0 && Rand(5) == 0) out += "&" + GenBlockExpr(depth - 1, quoted);
+  return out;
+}
+
+static std::string GenVarExpr() {
+  bool quoted = Rand(2);
+  std::string out;
+  if (Rand(3) == 0) out += GenAtom(1, quoted, false);
+  out += "=" + GenBlockExpr(2, quoted) + "=";
+  if (Rand(3) == 0) out += GenAtom(1, quoted, false);
+  if (Rand(3) == 0) out += "=" + GenBlockExpr(1, quoted) + "=";
+  if (quoted) out = "\"" + out + "\"";
+  if (Rand(3) == 0) out += "&" + GenExpr(2, false, false);
+  if (Rand(5) == 0) out = "<(" + out + ")a>";
+  return out;
+}
+
+// The expression with each block's letters replaced by assign[letter]
+// (and the block, which groups like parentheses, in parentheses).
+static std::string Substitute(std::string const& expr, std::string const& assign) {
+  std::string out;
+  bool in_block = false;
+  for (char c : expr) {
+    if (c == '=') {
+      in_block = !in_block;
+      out += in_block ? '(' : ')';
+    } else if (in_block && c >= 'a' && c <= 'z') {
+      out += assign[c - 'a'];
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+static int CheckVars(std::vector<std::string> const& strings) {
+  std::string expr = GenVarExpr();
+  LazyExprFilter lazy;
+  const char* q = lazy.Parse(expr.c_str(), false);
+  if (q == NULL || *q != '\0') {
+    printf("PARSE FAIL [%s]\n", expr.c_str());
+    return 1;
+  }
+
+  // Variables used, and every injective assignment to letters. The test
+  // strings only use a, b and c; variables a match doesn't use can take one
+  // of the extra letters, so as many extras as variables are enough.
+  std::string vars;
+  bool in_block = false;
+  for (char c : expr) {
+    if (c == '=') in_block = !in_block;
+    if (in_block && c >= 'a' && c <= 'z' && vars.find(c) == std::string::npos)
+      vars += c;
+  }
+  std::string letters = "abc" + std::string("defg").substr(0, vars.size());
+  std::vector<std::unique_ptr<LazyExprFilter>> refs;
+  std::vector<int> pick(vars.size(), 0);
+  for (;;) {
+    std::string assign(26, '?');
+    bool distinct = true;
+    for (size_t i = 0; i < vars.size(); ++i) {
+      for (size_t j = 0; j < i; ++j) distinct = distinct && pick[i] != pick[j];
+      assign[vars[i] - 'a'] = letters[pick[i]];
+    }
+    if (distinct) {
+      std::string sub = Substitute(expr, assign);
+      refs.emplace_back(new LazyExprFilter);
+      const char* r = refs.back()->Parse(sub.c_str(), false);
+      if (r == NULL || *r != '\0') {
+        printf("SUBSTITUTED PARSE FAIL [%s] -> [%s]\n", expr.c_str(), sub.c_str());
+        return 1;
+      }
+    }
+    size_t i = 0;
+    while (i < pick.size() && ++pick[i] == (int) letters.size()) pick[i++] = 0;
+    if (i == pick.size()) break;
+  }
+
+  for (std::string const& s : strings) {
+    bool want = false, want_viable = false;
+    for (auto const& ref : refs) {
+      want = want || Accepts(*ref, ref->start(), s);
+      want_viable = want_viable || Viable(*ref, ref->start(), s);
+      if (want) break;
+    }
+    if (want) want_viable = true;
+    bool got = Accepts(lazy, lazy.start(), s);
+    bool got_viable = Viable(lazy, lazy.start(), s);
+    // Variables multiply the states liveness checks explore, so they can
+    // run out of budget and keep a dead end (only weakening pruning).
+    if (!want_viable && got_viable && lazy.LivenessGiveups() > 0) continue;
+    if (want != got || want_viable != got_viable) {
+      printf("VARIABLES WRONG [%s] on \"%s\": want accept=%d viable=%d, "
+             "got accept=%d viable=%d\n", expr.c_str(), s.c_str(), want,
+             want_viable, got, got_viable);
+      return 1;
+    }
+  }
+  return CheckReverse(expr, strings);
+}
+
 int main(int argc, char* argv[]) {
   int iterations = argc > 1 ? atoi(argv[1]) : 2000;
   rng.seed(argc > 2 ? atoi(argv[2]) : 1);
@@ -209,6 +338,8 @@ int main(int argc, char* argv[]) {
   std::vector<std::string> strings, ab_strings;
   AllStrings("abc ", 6, &strings);
   AllStrings("ab", 10, &ab_strings);
+  std::vector<std::string> var_strings;
+  AllStrings("abc ", 5, &var_strings);
 
   int failures = 0, skipped = 0;
   bool verbose = getenv("FUZZ_VERBOSE") != NULL;
@@ -226,18 +357,23 @@ int main(int argc, char* argv[]) {
     pid_t pid = fork();
     if (pid == 0) {
       alarm(5);
-      _exit(CompareWithLegacy(expr, strings));
+      int result = CompareWithLegacy(expr, strings);
+      fflush(stdout);  // (_exit doesn't)
+      _exit(result);
     }
     int status = 0;
     waitpid(pid, &status, 0);
     if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM) {
       ++skipped;
     } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      if (WIFSIGNALED(status))
+        printf("CRASH [%s]: signal %d\n", expr.c_str(), WTERMSIG(status));
       ++failures;
     }
     failures += CheckAnagram(ab_strings);
     failures += CheckReverse(expr, strings);
     failures += CheckReverse(GenExpr(3, false, true), strings);
+    failures += CheckVars(var_strings);
   }
 
   printf("%s: %d iterations, %d failures, %d skipped (legacy too slow)\n",

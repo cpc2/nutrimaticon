@@ -27,7 +27,18 @@ enum Kind : unsigned char {
   K_AND,    // all of kids
   K_STAR,   // a, zero or more times
   K_PERM,   // anagram: a = index into perm_parts, kids = packed part counts
+  K_VAR,    // pattern-word letter: a = variable (0-25)
+  K_EXCL,   // term a, whose variables can't be any of the letters in set
 };
+
+// Pattern-word letters (written inside =...=, as in "=abccba=") stand for
+// one letter each: the same variable is always the same letter, and
+// different variables are different letters. They're matched by
+// substitution: deriving by a letter c that a variable v consumes replaces
+// every remaining v in the whole state with c, and adds c to the state's
+// used letters (a K_EXCL around the rest), which no other variable may be.
+// Keeping the used letters apart from the term lets states that differ only
+// in which letters are used share the rest of their structure.
 
 const Id EMPTY = 0;
 const Id EPS = 1;
@@ -35,6 +46,7 @@ const Id EPS = 1;
 // The index only contains lowercase letters, digits and spaces. Letters come
 // first so the liveness search tries to finish words before adding spaces.
 const int NSLOTS = 37;
+const uint64_t LETTERS = (uint64_t(1) << 26) - 1;
 
 int SlotOf(unsigned char c) {
   if (c >= 'a' && c <= 'z') return c - 'a';
@@ -47,6 +59,8 @@ struct Node {
   Kind kind;
   bool nullable;
   bool has_and;        // contains K_AND somewhere (only then can it be empty)
+  bool has_var;        // contains K_VAR somewhere (derived by substitution)
+  uint32_t vars;       // the variables it contains, a bit each
   signed char live;    // 0 = unknown, 1 = live, 2 = assumed live, -1 = dead
   uint64_t set;        // K_SET: bit per slot
   uint64_t first;      // slots that might start a match (a superset)
@@ -183,6 +197,8 @@ class LazyExprEngine {
       case K_EMPTY: n.nullable = false; break;
       case K_EPS: n.nullable = true; break;
       case K_SET: n.nullable = false; break;
+      case K_VAR: n.nullable = false; break;
+      case K_EXCL: n.nullable = nodes[n.a].nullable; break;
       case K_CAT: n.nullable = nodes[n.a].nullable && nodes[n.b].nullable; break;
       case K_STAR: n.nullable = true; break;
       case K_OR:
@@ -205,23 +221,32 @@ class LazyExprEngine {
     // and every operator except K_AND matches something if all its operands
     // do. So any term without K_AND (other than K_EMPTY) can still match.
     n.has_and = (n.kind == K_AND);
-    if (n.kind == K_CAT || n.kind == K_STAR) {
+    n.vars = (n.kind == K_VAR) ? uint32_t(1) << n.a : 0;
+    if (n.kind == K_CAT || n.kind == K_STAR || n.kind == K_EXCL) {
       n.has_and = nodes[n.a].has_and || (n.b >= 0 && nodes[n.b].has_and);
+      n.vars = nodes[n.a].vars | (n.b >= 0 ? nodes[n.b].vars : 0);
     } else if (n.kind == K_PERM) {
-      for (size_t i = 0; i < perm_parts[n.a].size(); ++i)
-        if (PermCount(n, i) > 0)
+      for (size_t i = 0; i < perm_parts[n.a].size(); ++i) {
+        if (PermCount(n, i) > 0) {
           n.has_and = n.has_and || nodes[perm_parts[n.a][i]].has_and;
-    } else {
-      for (Id k : n.kids) n.has_and = n.has_and || nodes[k].has_and;
+          n.vars |= nodes[perm_parts[n.a][i]].vars;
+        }
+      }
+    } else if (n.kind != K_VAR) {
+      for (Id k : n.kids) {
+        n.has_and = n.has_and || nodes[k].has_and;
+        n.vars |= nodes[k].vars;
+      }
     }
+    n.has_var = (n.vars != 0);
 
     // Possible first characters, cheaply over-approximated (for AND, the
     // intersection of the operands' sets; for anagrams, the union over all
     // remaining parts). Used to rule out transitions without deriving.
     switch (n.kind) {
       case K_EMPTY: case K_EPS: n.first = 0; break;
-      case K_SET: n.first = n.set; break;
-      case K_STAR: n.first = nodes[n.a].first; break;
+      case K_SET: case K_VAR: n.first = n.set; break;
+      case K_STAR: case K_EXCL: n.first = nodes[n.a].first; break;
       case K_CAT:
         n.first = nodes[n.a].first |
                   (nodes[n.a].nullable ? nodes[n.b].first : 0);
@@ -241,7 +266,9 @@ class LazyExprEngine {
         break;
     }
 
-    n.live = (n.kind == K_EMPTY) ? -1 : (n.nullable || !n.has_and) ? 1 : 0;
+    // (Variables can run out of letters, so terms with them get checked.)
+    n.live = (n.kind == K_EMPTY) ? -1
+           : (n.nullable || !(n.has_and || n.has_var)) ? 1 : 0;
     n.trans = -1;
     n.visit = 0;
     nodes.push_back(std::move(n));
@@ -255,6 +282,26 @@ class LazyExprEngine {
     n.kind = K_SET;
     n.set = bits;
     n.a = n.b = -1;
+    return Intern(n);
+  }
+
+  Id Var(int v) {
+    Node n = {};
+    n.kind = K_VAR;
+    n.set = LETTERS;
+    n.a = v;
+    n.b = -1;
+    return Intern(n);
+  }
+
+  // Term t, whose variables can't be any of the `used` letters.
+  Id Excl(uint64_t used, Id t) {
+    if (!nodes[t].has_var || used == 0) return t;  // (also EMPTY)
+    Node n = {};
+    n.kind = K_EXCL;
+    n.set = used;
+    n.a = t;
+    n.b = -1;
     return Intern(n);
   }
 
@@ -399,10 +446,16 @@ class LazyExprEngine {
       case K_EMPTY:
       case K_EPS:
       case K_SET:
+      case K_VAR:
         break;
       case K_CAT: {
         Id a = nodes[n].a, b = nodes[n].b;
         out = Cat(Reverse(b), Reverse(a));
+        break;
+      }
+      case K_EXCL: {
+        uint64_t used = nodes[n].set;
+        out = Excl(used, Reverse(nodes[n].a));
         break;
       }
       case K_STAR:
@@ -450,7 +503,7 @@ class LazyExprEngine {
     double total = 0;
     for (int slot = 0; slot < NSLOTS; ++slot) {
       if (!((nodes[n].first >> slot) & 1)) continue;
-      Id next = Derive(n, slot);
+      Id next = Next(n, slot);
       if (next == EMPTY || next == n || !Live(next)) continue;
       total += 1 + Branching(next, depth - 1, memo);
     }
@@ -462,7 +515,245 @@ class LazyExprEngine {
   // Derivatives: Derive(r, c) matches { s : c s in r }. Memoized per node.
   //
 
+  // The state after reading a character: Derive for terms without
+  // variables, otherwise the pairwise derivative below with each binding
+  // substituted in. Memoized in the same transition table.
+  Id Next(Id n, int slot) {
+    if (!nodes[n].has_var) return Derive(n, slot);
+    if (nodes[n].trans < 0) nodes[n].trans = trans.AddRow();
+    Id memo = trans.at(nodes[n].trans, slot);
+    if (memo != UNKNOWN) return memo;
+
+    // (Alternatives from a K_EXCL have already been bound; the rest come
+    // from terms with no letters used yet.)
+    std::vector<Id> outs;
+    for (Pair const& p : DerivePairs(n, slot)) {
+      if (p.vars == 0) {
+        outs.push_back(p.term);
+      } else {
+        outs.push_back(Excl(uint64_t(1) << slot, Bind(p.term, VarOf(p.vars), slot)));
+      }
+    }
+    Id out = Or(outs);
+    trans.at(nodes[n].trans, slot) = out;
+    return out;
+  }
+
+  // Derivative of a term with variables, as alternatives: each one is the
+  // rest of the match, given that the character was consumed by the
+  // variable in `vars` (one bit), or by no variable (vars == 0). Two
+  // variables can never consume the same character, as they're different
+  // letters. Alternatives with the same vars are merged.
+  struct Pair {
+    uint32_t vars;
+    Id term;
+  };
+  std::unordered_map<int64_t, std::vector<Pair>> pair_memo;
+
+  static int VarOf(uint32_t one_bit) {
+    int v = 0;
+    while (!((one_bit >> v) & 1)) ++v;
+    return v;
+  }
+
+  std::vector<Pair> DerivePairs(Id n, int slot) {
+    if (!nodes[n].has_var) {
+      Id d = Derive(n, slot);
+      if (d == EMPTY) return {};
+      return {Pair{0, d}};
+    }
+
+    // (Copy what's needed: deriving adds nodes, which can move nodes[n].)
+    const Kind kind = nodes[n].kind;
+    const Id a = nodes[n].a, b = nodes[n].b;
+    const uint64_t set = nodes[n].set;
+    const std::vector<Id> kids = nodes[n].kids;
+
+    // States (a K_EXCL, or an OR of them) are derived once, by Next, so
+    // only memoize the terms inside them, which states share.
+    bool memoize = (kind != K_EXCL);
+    if (kind == K_OR)
+      for (Id k : kids) memoize = memoize && nodes[k].kind != K_EXCL;
+    const int64_t key = int64_t(n) * NSLOTS + slot;
+    if (memoize) {
+      auto found = pair_memo.find(key);
+      if (found != pair_memo.end()) return found->second;
+    }
+
+    std::vector<Pair> out;
+    switch (kind) {
+      case K_VAR:
+        if ((set >> slot) & 1) out.push_back({uint32_t(1) << a, EPS});
+        break;
+
+      case K_EXCL:
+        // Bind here, where the used letters are known.
+        for (Pair const& p : DerivePairs(a, slot)) {
+          if (p.vars == 0) {
+            out.push_back({0, Excl(set, p.term)});
+          } else if (!((set >> slot) & 1)) {
+            Id bound = Bind(p.term, VarOf(p.vars), slot);
+            out.push_back({0, Excl(set | (uint64_t(1) << slot), bound)});
+          }
+        }
+        break;
+
+      case K_CAT:
+        for (Pair const& p : DerivePairs(a, slot))
+          out.push_back({p.vars, Cat(p.term, b)});
+        if (nodes[a].nullable)
+          for (Pair const& p : DerivePairs(b, slot)) out.push_back(p);
+        break;
+
+      case K_STAR:
+        for (Pair const& p : DerivePairs(a, slot))
+          out.push_back({p.vars, Cat(p.term, n)});
+        break;
+
+      case K_OR:
+        for (Id k : kids)
+          for (Pair const& p : DerivePairs(k, slot)) out.push_back(p);
+        break;
+
+      case K_AND: {
+        // Every operand reads the character: combine their alternatives,
+        // dropping combinations where two variables would read it.
+        std::vector<std::pair<uint32_t, std::vector<Id>>> acc = {{0, {}}}, next;
+        for (Id k : kids) {
+          std::vector<Pair> d = DerivePairs(k, slot);
+          next.clear();
+          for (auto const& x : acc) {
+            for (Pair const& p : d) {
+              if (x.first != 0 && p.vars != 0 && x.first != p.vars) continue;
+              next.push_back({x.first | p.vars, x.second});
+              next.back().second.push_back(p.term);
+            }
+          }
+          acc.swap(next);
+          if (acc.empty()) break;
+        }
+        for (auto const& x : acc) out.push_back({x.first, And(x.second)});
+        break;
+      }
+
+      case K_PERM: {
+        const size_t num = perm_parts[a].size();
+        std::vector<int> counts;
+        std::vector<std::vector<Pair>> dparts(num);
+        bool all_same = true;
+        for (size_t i = 0; i < num; ++i) {
+          counts.push_back(PermCount(nodes[n], i));
+          if (counts.back() == 0) continue;
+          Id part = perm_parts[a][i];
+          dparts[i] = DerivePairs(part, slot);
+          if (!(dparts[i].size() == 1 && dparts[i][0].vars == 0 &&
+                dparts[i][0].term == part))
+            all_same = false;
+        }
+        if (all_same) {  // as in Derive
+          out.push_back({0, n});
+          break;
+        }
+        for (size_t i = 0; i < num; ++i) {
+          if (dparts[i].empty()) continue;
+          --counts[i];
+          Id rest = Perm(a, counts);
+          ++counts[i];
+          for (Pair const& p : dparts[i])
+            out.push_back({p.vars, Cat(p.term, rest)});
+        }
+        break;
+      }
+
+      default:
+        assert(false);  // terms without variables are handled above
+    }
+
+    // Merge alternatives with the same binding.
+    std::sort(out.begin(), out.end(),
+              [](Pair const& x, Pair const& y) { return x.vars < y.vars; });
+    std::vector<Pair> merged;
+    for (size_t i = 0; i < out.size();) {
+      size_t j = i;
+      std::vector<Id> terms;
+      while (j < out.size() && out[j].vars == out[i].vars)
+        terms.push_back(out[j++].term);
+      Id t = Or(terms);
+      if (t != EMPTY) merged.push_back({out[i].vars, t});
+      i = j;
+    }
+    if (memoize) pair_memo[key] = merged;
+    return merged;
+  }
+
+  // Substitutes letter `slot` for variable v throughout term t (which has
+  // no K_EXCL inside: those only wrap whole states).
+  std::unordered_map<int64_t, int> bound_perm;  // (def, v, slot) -> new def
+
+  Id Bind(Id t, int v, int slot) {
+    std::unordered_map<Id, Id> memo;
+    return BindRec(t, v, slot, &memo);
+  }
+
+  Id BindRec(Id t, int v, int slot, std::unordered_map<Id, Id>* memo) {
+    if (!((nodes[t].vars >> v) & 1)) return t;
+    auto found = memo->find(t);
+    if (found != memo->end()) return found->second;
+
+    const Kind kind = nodes[t].kind;
+    const Id a = nodes[t].a, b = nodes[t].b;
+    const std::vector<Id> kids = nodes[t].kids;
+    const uint64_t bit = uint64_t(1) << slot;
+
+    Id out = t;
+    switch (kind) {
+      case K_VAR:
+        out = Set(bit);  // (only v gets here)
+        break;
+      case K_CAT:
+        out = Cat(BindRec(a, v, slot, memo), BindRec(b, v, slot, memo));
+        break;
+      case K_STAR:
+        out = Star(BindRec(a, v, slot, memo));
+        break;
+      case K_OR:
+      case K_AND: {
+        std::vector<Id> bound;
+        for (Id k : kids) bound.push_back(BindRec(k, v, slot, memo));
+        out = (kind == K_OR) ? Or(bound) : And(bound);
+        break;
+      }
+      case K_PERM: {
+        const int64_t key = (int64_t(a) * 26 + v) * NSLOTS + slot;
+        int def;
+        auto known = bound_perm.find(key);
+        if (known != bound_perm.end()) {
+          def = known->second;
+        } else {
+          std::vector<Id> parts = perm_parts[a], bparts;
+          for (Id part : parts) bparts.push_back(BindRec(part, v, slot, memo));
+          perm_parts.push_back(bparts);
+          def = perm_parts.size() - 1;
+          bound_perm[key] = def;
+        }
+        std::vector<int> counts;
+        out = EPS;
+        for (size_t i = 0; i < perm_parts[def].size(); ++i) {
+          counts.push_back(PermCount(nodes[t], i));
+          if (counts.back() > 0 && perm_parts[def][i] == EMPTY) out = EMPTY;
+        }
+        if (out != EMPTY) out = Perm(def, counts);
+        break;
+      }
+      default:
+        assert(false);
+    }
+    (*memo)[t] = out;
+    return out;
+  }
+
   Id Derive(Id n, int slot) {
+    assert(!nodes[n].has_var);
     if (nodes[n].trans < 0) nodes[n].trans = trans.AddRow();
     Id memo = trans.at(nodes[n].trans, slot);
     if (memo != UNKNOWN) return memo;
@@ -476,6 +767,11 @@ class LazyExprEngine {
 
       case K_SET:
         out = (nodes[n].set >> slot) & 1 ? EPS : EMPTY;
+        break;
+
+      case K_VAR:  // handled by Next
+      case K_EXCL:
+        assert(false);
         break;
 
       case K_CAT: {
@@ -572,7 +868,7 @@ class LazyExprEngine {
         stack.pop_back();
         continue;
       }
-      Id next = Derive(top.node, top.slot++);
+      Id next = Next(top.node, top.slot++);
       if (nodes[next].live < 0 || nodes[next].visit == generation) continue;
       if (nodes[next].live > 0) {
         found = true;
@@ -605,6 +901,8 @@ class LazyExprEngine {
   //
   // Parser: mirrors expr-parse.cpp exactly, building terms instead of FSTs.
   //
+
+  bool in_block = false;  // inside =...=, where letters are variables
 
   const char* ParseExpr(const char* p, Id* out, bool quoted) {
     p = ParseBranch(p, out, quoted);
@@ -705,6 +1003,19 @@ class LazyExprEngine {
       p = ParseAnagram(p + 1, out, quoted);
       if (p == NULL || *p != '>') return NULL;
       return p + 1;
+    } else if (*p == '=') {
+      // A pattern-word block; inside, a '=' ends it (the caller sees it).
+      if (in_block) return NULL;
+      in_block = true;
+      p = ParseExpr(p + 1, out, quoted);
+      in_block = false;
+      if (p == NULL || *p != '=') return NULL;
+      return p + 1;
+    } else if (in_block && *p >= 'a' && *p <= 'z') {
+      Id atom = Var(*p - 'a');
+      if (!quoted) atom = Cat(space_star, Cat(atom, space_star));
+      *out = atom;
+      return p + 1;
     }
 
     std::vector<char> chars;
@@ -716,9 +1027,13 @@ class LazyExprEngine {
         ++p;
       }
       while (*p != ']') {
+        // In a pattern-word block letters are variables, which can't be
+        // in a character set.
+        if (in_block && *p >= 'a' && *p <= 'z') return NULL;
         if (*p == '-') {
           int first = (unsigned char) *(p - 1);
           int last = (unsigned char) *(p + 1);
+          if (in_block && last >= 'a' && last <= 'z') return NULL;
           for (int c = first + 1; c <= last; ++c) {
             if ((c < 'a' || c > 'z') && (c < '0' || c > '9') && c != ' ') {
               return NULL;
@@ -852,7 +1167,7 @@ bool LazyExprFilter::has_transition(State from, char ch, State* to) const {
   int slot = SlotOf((unsigned char) ch);
   if (slot < 0) return false;
   if (!((engine->nodes[from].first >> slot) & 1)) return false;
-  Id next = engine->Derive(from, slot);
+  Id next = engine->Next(from, slot);
   if (next == EMPTY || !engine->Live(next)) return false;
   *to = next;
   return true;
@@ -869,6 +1184,10 @@ int LazyExprFilter::quick_transition(State from, char ch) const {
   if (next == EMPTY) return 0;
   signed char live = engine->nodes[next].live;
   return live == 0 ? -1 : live > 0 ? 1 : 0;
+}
+
+long long LazyExprFilter::LivenessGiveups() const {
+  return engine->live_giveups + (engine->live_work >= LIVE_TOTAL_BUDGET);
 }
 
 void LazyExprFilter::PrintStats(FILE* fp) const {

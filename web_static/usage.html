@@ -22,6 +22,7 @@
   <li><a href="#syntax_quotes">"Quoted Phrases"</a>
   <li><a href="#syntax_amp">&amp; (Intersection)</a>
   <li><a href="#syntax_anagram">&lt;Anagrams&gt;</a>
+  <li><a href="#syntax_pattern">=Pattern Words=</a>
   </ul>
 <li><a href="#examples">Examples from MSPH 12(3)</a>
   <ul>
@@ -192,6 +193,33 @@ wildcards or chunks that could overlap. Long anagrams (20, 30 or more letters)
 are fine to enter, though as with any loose pattern, the search may hit its
 node limit before finding the phrase you want; adding constraints like
 word lengths (<tt>&amp;"_{5} _{7}"</tt>) or known letters helps a lot.</p>
+
+<h4><a name="syntax_pattern">=Pattern Words=</a></h4>
+
+<p>Inside <tt>=<em>equals signs</em>=</tt>, letters stand for unknown
+letters: the same letter in the pattern is always the same letter in the
+match, and different letters are different letters, as in a cryptogram. So
+<tt><a href="/?q=%22%3Dabccba%3D%22">"=abccba="</a></tt> matches "hannah" and
+"redder" (but not "mammam", where a and c would both be m), and
+<tt><a href="/?q=%22%3Dabcdb%3D%22">"=abcdb="</a></tt> matches "union" and
+"maria".</p>
+
+<p>The letters are shared by every <tt>=...=</tt> in the query, so they can
+link words together:
+<tt><a href="/?q=%22%3Dabcd%3D%20%3Ddcba%3D%22">"=abcd= =dcba="</a></tt>
+finds pairs like "live evil" and "rats star", and a cryptogram such as
+<tt>XYZ XZW</tt> can be written
+<tt><a href="/?q=%22%3Dxyz%3D%20%3Dxzw%3D%22">"=xyz= =xzw="</a></tt>.
+Outside the equals signs, letters are ordinary letters again, and everything
+else (wildcards, quotes, <tt>&amp;</tt>, anagrams) works as usual inside and
+out:
+<tt><a href="/?q=%22%3Dab%3Dx%3Dba%3D%22">"=ab=x=ba="</a></tt> matches "sexes",
+and <tt><a href="/?q=%22%3C%3Daa%3Dpl%3E%22">"&lt;=aa=pl&gt;"</a></tt> is an
+anagram of p, l and a doubled letter ("pool", "loop"). Character sets in
+square brackets can't contain pattern letters.</p>
+
+<p>As elsewhere, without quotation marks spaces can go anywhere, so use
+<tt>"=...="</tt> for single words.</p>
 
 <h2><a name="examples">Examples from MSPH 12(3)</a></h2>
 

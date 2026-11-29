@@ -120,6 +120,9 @@ SYNTAX = [
   ("expr&expr", "both expressions must match"),
   ("<aaagmnr>, <(gram)(ana)>",
    "anagram of contents (<a href=usage.html#syntax_anagram>note warnings</a>)"),
+  ("=abccba=",
+   "pattern word: same letters same, different letters different "
+   "(<a href=usage.html#syntax_pattern>details</a>)"),
   ("_ (underscore)", "alphanumeric, not space: [a-z0-9]"),
   ("# (number sign)", "digit: [0-9]"),
   ("- (hyphen)", "optional space: ( ?)"),

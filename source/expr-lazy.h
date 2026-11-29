@@ -45,6 +45,10 @@ class LazyExprFilter: public SearchFilter {
 
   void PrintStats(FILE*) const;
 
+  // How many liveness checks ran out of budget (and assumed a state could
+  // still match). Until then, pruning is exact.
+  long long LivenessGiveups() const;
+
  private:
   std::unique_ptr<LazyExprEngine> engine;
   State start_state;
