@@ -272,6 +272,11 @@ int main(int argc, char *argv[]) {
       "no on ",
       "no no ");
 
+  TestIndex(  // with a class: three different vowels
+      "\"=abc=\"&V+ ",
+      "eau ",
+      "eae ");
+
   // Lookahead: the fewest letters in a match.
   TestMinLetters("\"a_b\"", 3);
   TestMinLetters("a b c", 3);

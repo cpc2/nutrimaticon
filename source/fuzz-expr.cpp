@@ -276,7 +276,10 @@ static int CheckVars(std::vector<std::string> const& strings) {
 
   // Variables used, and every injective assignment to letters. The test
   // strings only use a, b and c; variables a match doesn't use can take one
-  // of the extra letters, so as many extras as variables are enough.
+  // of the extra letters. Expressions only tell other letters apart by
+  // whether they're vowels (V, C), so as many extra vowels and extra
+  // consonants as variables are enough. (With one extra vowel, =abc=&V+
+  // looked like a dead end: it needs three different vowels.)
   std::string vars;
   bool in_block = false;
   for (char c : expr) {
@@ -284,23 +287,41 @@ static int CheckVars(std::vector<std::string> const& strings) {
     if (in_block && c >= 'a' && c <= 'z' && vars.find(c) == std::string::npos)
       vars += c;
   }
-  std::string letters = "abc" + std::string("defg").substr(0, vars.size());
-  std::vector<std::unique_ptr<LazyExprFilter>> refs;
-  std::vector<int> pick(vars.size(), 0);
+  const int n = vars.size();
+  const int extra = std::min(n, 4);  // of each kind
+  std::string letters = "abc" + std::string("eiou").substr(0, extra) +
+                        std::string("dfgh").substr(0, extra);
+  // Each substituted expression is built, run on every string and dropped
+  // (there are thousands, and each has its own engine).
+  std::vector<char> want(strings.size(), 0), want_viable(strings.size(), 0);
+  std::vector<int> pick(n, 0);
   for (;;) {
     std::string assign(26, '?');
-    bool distinct = true;
-    for (size_t i = 0; i < vars.size(); ++i) {
-      for (size_t j = 0; j < i; ++j) distinct = distinct && pick[i] != pick[j];
+    bool use = true;
+    int vowels = 0, consonants = 0;
+    for (int i = 0; i < n && use; ++i) {
+      for (int j = 0; j < i; ++j) use = use && pick[i] != pick[j];
+      // Extras of one kind are interchangeable, so take them in order.
+      if (pick[i] >= 3 && pick[i] < 3 + extra)
+        use = use && pick[i] == 3 + vowels++;
+      else if (pick[i] >= 3 + extra)
+        use = use && pick[i] == 3 + extra + consonants++;
       assign[vars[i] - 'a'] = letters[pick[i]];
     }
-    if (distinct) {
+    if (use) {
       std::string sub = Substitute(expr, assign);
-      refs.emplace_back(new LazyExprFilter);
-      const char* r = refs.back()->Parse(sub.c_str(), false);
+      LazyExprFilter ref;
+      const char* r = ref.Parse(sub.c_str(), false);
       if (r == NULL || *r != '\0') {
         printf("SUBSTITUTED PARSE FAIL [%s] -> [%s]\n", expr.c_str(), sub.c_str());
         return 1;
+      }
+      for (size_t k = 0; k < strings.size(); ++k) {
+        if (want[k]) continue;
+        if (Accepts(ref, ref.start(), strings[k]))
+          want[k] = want_viable[k] = 1;
+        else if (!want_viable[k] && Viable(ref, ref.start(), strings[k]))
+          want_viable[k] = 1;
       }
     }
     size_t i = 0;
@@ -308,23 +329,18 @@ static int CheckVars(std::vector<std::string> const& strings) {
     if (i == pick.size()) break;
   }
 
-  for (std::string const& s : strings) {
-    bool want = false, want_viable = false;
-    for (auto const& ref : refs) {
-      want = want || Accepts(*ref, ref->start(), s);
-      want_viable = want_viable || Viable(*ref, ref->start(), s);
-      if (want) break;
-    }
-    if (want) want_viable = true;
+  for (size_t k = 0; k < strings.size(); ++k) {
+    std::string const& s = strings[k];
+    const bool want_accept = want[k], want_live = want_viable[k];
     bool got = Accepts(lazy, lazy.start(), s);
     bool got_viable = Viable(lazy, lazy.start(), s);
     // Variables multiply the states liveness checks explore, so they can
     // run out of budget and keep a dead end (only weakening pruning).
-    if (!want_viable && got_viable && lazy.LivenessGiveups() > 0) continue;
-    if (want != got || want_viable != got_viable) {
+    if (!want_live && got_viable && lazy.LivenessGiveups() > 0) continue;
+    if (want_accept != got || want_live != got_viable) {
       printf("VARIABLES WRONG [%s] on \"%s\": want accept=%d viable=%d, "
-             "got accept=%d viable=%d\n", expr.c_str(), s.c_str(), want,
-             want_viable, got, got_viable);
+             "got accept=%d viable=%d\n", expr.c_str(), s.c_str(), want_accept,
+             want_live, got, got_viable);
       return 1;
     }
   }
