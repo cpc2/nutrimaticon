@@ -472,9 +472,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     if STATIC_DIR not in file.parents or not file.is_file():
       return self.send_error(404)
     body = file.read_bytes()
+    kind = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+    if kind.startswith("text/"):
+      kind += "; charset=utf-8"  # (else browsers may guess Windows-1252)
     self.send_response(200)
-    self.send_header("Content-Type",
-                     mimetypes.guess_type(file.name)[0] or "application/octet-stream")
+    self.send_header("Content-Type", kind)
     self.send_header("Content-Length", str(len(body)))
     self.end_headers()
     self.wfile.write(body)
