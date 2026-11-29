@@ -9,6 +9,7 @@
 #include "search.h"
 #include "expr.h"
 #include "expr-lazy.h"
+#include "word-list.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -359,9 +360,8 @@ static int Letters(std::string const& s) {
 static int CheckOperators(std::vector<std::string> const& strings) {
   const std::string inner = GenExpr(2, false, true);
   // (Misprints follow every one-letter variation of a match, which is
-  // exponential for nested anagrams of repeated parts, so they get simpler
-  // patterns.)
-  const std::string simple = GenExpr(1, false, true);
+  // exponential for anagrams of wildcards, so they get simpler patterns.)
+  const std::string simple = GenExpr(1, false, false);
   LazyExprFilter plain, plain_simple;
   const char* p = plain.Parse(inner.c_str(), false);
   if (p == NULL || *p != '\0') return 0;
@@ -455,6 +455,72 @@ static int CheckOperators(std::vector<std::string> const& strings) {
   return 0;
 }
 
+// Word lists: a pattern with "@fz" must match exactly what it does with
+// "@fz" written out as an alternation of the list's entries.
+static int CheckLists(std::vector<std::string> const& strings) {
+  std::vector<std::string> words;
+  std::vector<std::vector<uint8_t>> entries;
+  const int n = 1 + Rand(5);
+  for (int i = 0; i < n; ++i) {
+    std::string w;
+    const int len = 1 + Rand(4);
+    for (int j = 0; j < len; ++j) {
+      const bool space = j > 0 && j < len - 1 && w.back() != ' ' && Rand(4) == 0;
+      w += space ? ' ' : "abc"[Rand(3)];
+    }
+    words.push_back(w);
+    entries.emplace_back();
+    for (char c : w) entries.back().push_back(WordList::Slot(c));
+  }
+  // (Named for this process, so fuzzers running side by side don't clash.)
+  static const std::string name = "fz" + std::to_string(getpid());
+  std::string error;
+  if (!WordList::Write(entries, name + ".list", &error)) {
+    printf("LIST WRITE FAIL: %s\n", error.c_str());
+    return 1;
+  }
+  std::string alternation;
+  for (std::string const& w : words) alternation += (alternation.empty() ? "" : "|") + w;
+
+  static const char* templates[] = {
+      "@fz", "@fz@fz", "@fz @fz", "@fz|ab", "<@fz c>", "!@fz", "`@fz",
+      "~@fz", "a?@fz_*", "(@fz)+",
+  };
+  std::string t = templates[Rand(sizeof(templates) / sizeof(*templates))];
+  const bool quoted = Rand(2);
+  if (Rand(3) == 0) t += "&" + GenExpr(1, quoted, false);
+  std::string with_list = quoted ? "\"" + t + "\"" : t;
+  // Unquoted, a list entry is exact inside but may have spaces around it.
+  const std::string written = quoted ? "(" + alternation + ")"
+                                     : "( *\"(" + alternation + ")\" *)";
+  for (size_t at = 0; (at = with_list.find("@fz", at)) != std::string::npos;) {
+    with_list.replace(at, 3, "@" + name);
+    at += name.size() + 1;
+  }
+  std::string without = with_list;
+  for (size_t at; (at = without.find("@" + name)) != std::string::npos;)
+    without.replace(at, name.size() + 1, written);
+
+  LazyExprFilter a, b;
+  const char* p = a.Parse(with_list.c_str(), false);
+  const char* q = b.Parse(without.c_str(), false);
+  if (p == NULL || *p != '\0' || q == NULL || *q != '\0') {
+    printf("LIST PARSE FAIL [%s] / [%s]\n", with_list.c_str(), without.c_str());
+    return 1;
+  }
+  for (std::string const& s : strings) {
+    bool x = Accepts(a, a.start(), s), y = Accepts(b, b.start(), s);
+    bool vx = Viable(a, a.start(), s), vy = Viable(b, b.start(), s);
+    if (vx != vy && (a.LivenessGiveups() > 0 || b.LivenessGiveups() > 0)) vx = vy;
+    if (x != y || vx != vy) {
+      printf("LIST WRONG [%s] (list %s) on \"%s\": accept %d/%d viable %d/%d\n",
+             with_list.c_str(), alternation.c_str(), s.c_str(), x, y, vx, vy);
+      return 1;
+    }
+  }
+  return CheckReverse(with_list, strings);
+}
+
 int main(int argc, char* argv[]) {
   int iterations = argc > 1 ? atoi(argv[1]) : 2000;
   rng.seed(argc > 2 ? atoi(argv[2]) : 1);
@@ -499,7 +565,9 @@ int main(int argc, char* argv[]) {
     failures += CheckReverse(GenExpr(3, false, true), strings);
     failures += CheckVars(var_strings);
     failures += CheckOperators(var_strings);
+    failures += CheckLists(var_strings);
   }
+  remove(("fz" + std::to_string(getpid()) + ".list").c_str());
 
   printf("%s: %d iterations, %d failures, %d skipped (legacy too slow)\n",
          failures ? "FAIL" : "PASS", iterations, failures, skipped);

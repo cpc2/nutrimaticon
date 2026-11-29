@@ -223,6 +223,39 @@ drive (an SMR one especially) is limited by seeking and can be 10x slower.
      build/find-expr wiki-merged.index '<aciimnrttu>'
      ```
 
+### Word lists for @name
+
+Patterns can use `@noun`, `@film` and so on: one whole entry of a word list.
+`find-expr` looks for `NAME.list` files in a `lists` directory next to the
+index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
+
+1. Download the English Wiktionary extract from
+   [kaikki.org](https://kaikki.org/dictionary/English/) (about 530 MB) for the
+   word types (`@noun`, `@verb`, `@adj`, `@word`, ...).
+
+2. For the categories (`@film`, `@country`, `@actor`, ...), extract what every
+   Wikidata item is from the same Wikidata dump used for the index (about an
+   hour):
+
+     ```
+     zcat latest-all.json.gz | build/extract-wikidata -c > wikidata-classes.tsv
+     ```
+
+3. Write the entries as text, then build the list files:
+
+     ```
+     source/make-lists.py --wiktionary kaikki.org-dictionary-English.jsonl.gz \
+         --wikidata wikidata-classes.tsv --words lists-src/word.txt lists-src
+     mkdir -p lists
+     for f in lists-src/*.txt; do
+       build/make-list lists/$(basename $f .txt).list < $f
+     done
+     ```
+
+   (`--words` needs `word.txt`, so run the Wiktionary part first, or the
+   whole command twice.) Any list of words or phrases, one per line, can be
+   made into a list file with `make-list`.
+
 ### Serving the web interface
 
 `web/nutrimaxxer.py` (Nutrimaxxer) is a small web server for the

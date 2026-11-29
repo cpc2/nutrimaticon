@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <memory>
+#include <string>
 
 class LazyExprEngine;
 
@@ -30,6 +31,13 @@ class LazyExprFilter: public SearchFilter {
   // result is non-NULL and points at '\0'. With trailing_space, matches must
   // be followed by a space (i.e. end on a word boundary), as in find-expr.
   const char* Parse(const char* expr, bool trailing_space);
+
+  // Where "@name" finds its word list (name.list); "." by default.
+  void SetListDirectory(std::string const& dir);
+
+  // After a failed Parse, a description of what was wrong if it wasn't
+  // the syntax (such as a missing word list), or "".
+  std::string const& Error() const;
 
   // Switches to matching reversed text (for searching a reversed index).
   void SetReversed(bool reverse);

@@ -2,6 +2,7 @@
 #include "search.h"
 #include "expr-lazy.h"
 #include "normalize.h"
+#include "word-list.h"
 
 #include <algorithm>
 #include <string>
@@ -124,6 +125,19 @@ static void TestMinLetters(const char* expr, int want) {
   if (filter.MinLetters() != want) {
     fprintf(stderr, "FAIL: [%s] min letters %d (expected %d)\n", expr,
             filter.MinLetters(), want);
+    exit(1);
+  }
+}
+
+static void WriteList(const char* name, std::vector<const char*> words) {
+  std::vector<std::vector<uint8_t>> entries;
+  for (const char* w : words) {
+    entries.emplace_back();
+    for (const char* c = w; *c; ++c) entries.back().push_back(WordList::Slot(*c));
+  }
+  std::string error;
+  if (!WordList::Write(entries, std::string(name) + ".list", &error)) {
+    fprintf(stderr, "FAIL: %s\n", error.c_str());
     exit(1);
   }
 }
@@ -351,6 +365,50 @@ int main(int argc, char *argv[]) {
       "7-:p_*/rpoyesdif ",
       "perfidy ",
       "pride ");
+
+  // Word lists: "@name" is one whole entry of name.list.
+  WriteList("color", {"red", "green", "navy blue", "blue"});
+  WriteList("thing", {"car", "big house", "sky"});
+
+  TestIndex(
+      "\"@color @thing\" ",
+      "red car ",
+      "red cars ");
+
+  TestIndex(  // entries can have spaces
+      "@thing ",
+      "big house ",
+      "big ");
+
+  TestIndex(
+      "\"@color\"&_{4} ",
+      "blue ",
+      "green ");
+
+  TestIndex(  // with the Qat-style operators
+      "~@thing ",
+      "rac ",
+      "car ");
+
+  TestIndex(
+      "`@thing ",
+      "cat ",
+      "car ");
+
+  TestIndex(
+      "!@color&\"_{3}\" ",
+      "sky ",
+      "red ");
+
+  TestIndex(  // in an anagram
+      "\"<(@color)s>\" ",
+      "sred ",
+      "redss ");
+
+  TestParseFails("@nosuchlist");
+  TestParseFails("@");
+  remove("color.list");
+  remove("thing.list");
 
   TestParseFails("!=ab=");     // pattern words can't be negated
   TestParseFails("`=ab=");     // or misprinted

@@ -10,6 +10,11 @@
 // entities rank higher. Wikimedia-internal items (categories, templates,
 // disambiguation pages, list articles) and scholarly papers are skipped.
 //
+// With -c, prints what the items are instead, for make-lists.py: a line
+// "S<TAB>Qid<TAB>Q1,Q2" (subclass of) for every class, and for items with
+// names "I<TAB>Qid<TAB>sitelinks<TAB>instance-of<TAB>occupations<TAB>
+// name|name...", which is enough to build lists such as all films.
+//
 // The dump has one entity per line; this is a small streaming JSON scanner
 // that only decodes the fields it needs, since the dump is ~1.5 TB of JSON.
 
@@ -227,7 +232,9 @@ struct Entity {
   bool is_item = false;
   int sitelinks = 0;
   bool skip_class = false;
+  std::string id;
   std::vector<std::string> labels, aliases;
+  std::vector<std::string> instance_of, subclass_of, occupation;  // P31, P279, P106
 };
 
 bool WantLanguage(std::string const& lang) {
@@ -240,6 +247,8 @@ void ParseEntity(Scanner* s, Entity* e) {
     if (key == "type") {
       s->String(&tmp);
       e->is_item = (tmp == "item");
+    } else if (key == "id") {
+      s->String(&e->id);
     } else if (key == "labels") {
       s->Object([&](std::string const& lang) {
         bool want = WantLanguage(lang);
@@ -273,7 +282,12 @@ void ParseEntity(Scanner* s, Entity* e) {
       });
     } else if (key == "claims") {
       s->Object([&](std::string const& property) {
-        if (property != "P31") {
+        std::vector<std::string>* values =
+            property == "P31"    ? &e->instance_of
+            : property == "P279" ? &e->subclass_of
+            : property == "P106" ? &e->occupation
+                                 : NULL;
+        if (values == NULL) {
           s->SkipValue();
           return;
         }
@@ -288,6 +302,8 @@ void ParseEntity(Scanner* s, Entity* e) {
                 s->Object([&](std::string const& f4) {
                   if (f4 != "id") return s->SkipValue();
                   s->String(&tmp);
+                  values->push_back(tmp);
+                  if (values != &e->instance_of) return;
                   for (const char* q : kSkipClasses)
                     if (tmp == q) e->skip_class = true;
                 });
@@ -315,15 +331,19 @@ bool LooksInternal(std::string const& name) {
 
 int main(int argc, char* argv[]) {
   int min_sitelinks = 1;
+  bool classes = false;
   for (int i = 1; i < argc; ++i) {
     if (!strcmp(argv[i], "-s") && i + 1 < argc) {
       min_sitelinks = atoi(argv[++i]);
+    } else if (!strcmp(argv[i], "-c")) {
+      classes = true;
     } else {
       fprintf(stderr,
-              "usage: bzcat latest-all.json.bz2 | %s [-s min_sitelinks]\n"
+              "usage: bzcat latest-all.json.bz2 | %s [-s min_sitelinks] [-c]\n"
               "  prints count<TAB>name for English labels and aliases\n"
               "  -s n  only items with at least n Wikipedia articles "
-              "(default 1)\n",
+              "(default 1)\n"
+              "  -c    print classes and what items are instead (see above)\n",
               argv[0]);
       return 2;
     }
@@ -346,6 +366,38 @@ int main(int argc, char* argv[]) {
     ParseEntity(&scanner, &e);
     if (!scanner.ok()) {
       if (errors++ < 10) fprintf(stderr, "warning: bad JSON (entity %lld)\n", entities);
+      continue;
+    }
+    if (classes) {
+      if (!e.is_item || e.skip_class) continue;
+      auto join = [](std::vector<std::string> const& v, char sep) {
+        std::string out;
+        for (std::string const& x : v) {
+          if (!out.empty()) out += sep;
+          for (char c : x) out += (c == '\t' || c == '\n' || c == '|') ? ' ' : c;
+        }
+        return out;
+      };
+      if (!e.subclass_of.empty())
+        printf("S\t%s\t%s\n", e.id.c_str(), join(e.subclass_of, ',').c_str());
+      if (e.sitelinks < min_sitelinks ||
+          (e.instance_of.empty() && e.occupation.empty()))
+        continue;
+      std::vector<std::string> names;
+      for (std::string const& n : e.labels)
+        if (!n.empty() && !LooksInternal(n) &&
+            std::find(names.begin(), names.end(), n) == names.end())
+          names.push_back(n);
+      for (std::string const& n : e.aliases)
+        if (n.size() > 2 && std::find(names.begin(), names.end(), n) == names.end())
+          names.push_back(n);
+      if (names.empty()) continue;
+      ++kept;
+      printf("I\t%s\t%d\t%s\t%s\t%s\n", e.id.c_str(), e.sitelinks,
+             join(e.instance_of, ',').c_str(), join(e.occupation, ',').c_str(),
+             join(names, '|').c_str());
+      if (entities % 1000000 == 0)
+        fprintf(stderr, "%lld entities, %lld kept\n", entities, kept);
       continue;
     }
     if (!e.is_item || e.skip_class || e.sitelinks < min_sitelinks) continue;

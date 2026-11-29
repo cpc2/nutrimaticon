@@ -212,6 +212,7 @@ SYNTAX = [
   ("!expr, ~expr", "doesn't match expr; expr backwards"),
   ("7:expr, 5-7:expr", "length in letters (also 7-: and -7:)"),
   ("/triangle, expr/letters", "anagram; expr made only from these letters"),
+  ("@noun, @film", "one entry of a word list (<a href=/#lists>which lists</a>)"),
   ("_ (underscore)", "alphanumeric, not space: [a-z0-9]"),
   ("# (number sign)", "digit: [0-9]"),
   ("- (hyphen)", "optional space: ( ?)"),
@@ -224,6 +225,37 @@ EXAMPLES = [
   ("\"C*aC*eC*iC*oC*uC*yC*\"", "facetiously"),
   ("867-####", "for a good time call"),
   ("\"_ ___ ___ _*burger\"", "lol"),
+]
+
+# What the standard word lists are (make-lists.py); others are listed bare.
+LIST_INFO = [
+  ("Word types (from Wiktionary; a word can be several)", [
+    ("noun", "nouns, with plurals"), ("verb", "verbs, all forms"),
+    ("adj", "adjectives"), ("adv", "adverbs"), ("name", "proper names"),
+    ("word", "any dictionary word or phrase"), ("phrase", "idioms and proverbs"),
+    ("pron", "pronouns"), ("prep", "prepositions"), ("conj", "conjunctions"),
+    ("det", "determiners"), ("intj", "interjections"), ("num", "numbers"),
+  ]),
+  ("Things (from Wikidata: names and aliases)", [
+    ("person", "people"), ("character", "fictional characters"),
+    ("film", "films"), ("tvseries", "TV series"), ("book", "books and literary works"),
+    ("album", "albums"), ("song", "songs and singles"), ("band", "bands"),
+    ("videogame", "video games"), ("boardgame", "board games"),
+    ("painting", "paintings"), ("country", "countries"), ("city", "cities"),
+    ("river", "rivers"), ("mountain", "mountains"), ("lake", "lakes"),
+    ("island", "islands"), ("element", "chemical elements"),
+    ("language", "languages"), ("company", "companies"), ("brand", "brands"),
+    ("sportsteam", "sports teams"), ("deity", "deities"), ("food", "foods and dishes"),
+    ("constellation", "constellations"),
+  ]),
+  ("People by occupation (from Wikidata)", [
+    ("actor", "actors"), ("singer", "singers"), ("musician", "musicians"),
+    ("composer", "composers"), ("writer", "writers"), ("poet", "poets"),
+    ("painter", "painters"), ("politician", "politicians"),
+    ("scientist", "scientists"), ("athlete", "athletes"),
+    ("footballer", "footballers"), ("comedian", "comedians"),
+    ("director", "film directors"),
+  ]),
 ]
 
 EDITIONS = [
@@ -241,6 +273,34 @@ def syntax_list():
   return "<ul>\n%s</ul>\n" % rows
 
 
+def available_lists():
+  try:
+    return {f[:-5] for f in os.listdir(Handler.config.lists_dir) if f.endswith(".list")}
+  except OSError:
+    return set()
+
+
+def lists_section():
+  names = available_lists()
+  if not names:
+    return ""
+  out = ['<h3><a id="lists">Word lists</a></h3>\n'
+         '<p><em>@name</em> matches one whole entry of a list, e.g. '
+         '<a href="/?q=%s">"@adj @noun"&amp;&lt;daredevil&gt;</a> '
+         '(<a href=usage.html#syntax_lists>more</a>).</p>\n'
+         % urllib.parse.quote('"@adj @noun"&<daredevil>')]
+  for title, entries in LIST_INFO:
+    shown = [(n, d) for n, d in entries if n in names]
+    if not shown:
+      continue
+    names -= {n for n, _ in shown}
+    out.append("<p>%s: %s</p>\n" % (html.escape(title), ", ".join(
+        "<em>@%s</em> %s" % (n, html.escape(d)) for n, d in shown)))
+  if names:
+    out.append("<p>Other: %s</p>\n" % ", ".join("<em>@%s</em>" % n for n in sorted(names)))
+  return "".join(out)
+
+
 def home_page():
   out = [HEAD % {"title": "Nutrimaxxer"}, "<body>\n"]
   out.append(HOME_INTRO % {"form": FORM % {"query": "", "autofocus": " autofocus"}})
@@ -249,7 +309,9 @@ def home_page():
   for query, text in EXAMPLES:
     out.append('<li><a style="text-decoration: none" href="/?q=%s">%s</a> - %s\n'
                % (urllib.parse.quote(query), nbsp(query), html.escape(text)))
-  out.append("</ul>\n<h3>Editions</h3>\n<ul>\n")
+  out.append("</ul>\n")
+  out.append(lists_section())
+  out.append("<h3>Editions</h3>\n<ul>\n")
   for url, text in EDITIONS:
     link = urllib.parse.urlparse(url)._replace(scheme="").geturl().strip("/")
     out.append('<li><a href="%s">%s</a> - %s\n'
@@ -453,6 +515,9 @@ def main():
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
   config.limit_child = limit_child if resource else None
 
+  # Where find-expr finds word lists ("@name"): see find-expr.cpp.
+  config.lists_dir = os.environ.get("NUTRIMATIC_LISTS") or os.path.join(
+      os.path.dirname(os.path.abspath(config.index)), "lists")
   Handler.config = config
   if (os.environ.get("LISTEN_PID") == str(os.getpid()) and
       os.environ.get("LISTEN_FDS") == "1"):

@@ -54,9 +54,13 @@ search_lib = library(
 
 lazy_expr_lib = library(
   'lazy-expr',
-  ['expr-lazy.cpp'],
+  ['expr-lazy.cpp', 'word-list.cpp'],
   link_with: [search_lib],
 )
+
+# Word or phrase list -> list file for "@name" in patterns
+executable('make-list', ['make-list.cpp', 'word-list.cpp'],
+  link_with: index_lib, install: true)
 
 foreach p : ['remove-markup']
   executable(p, p + '.cpp', dependencies: [tre_dep, xml2_dep], install: true)

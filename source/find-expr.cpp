@@ -41,11 +41,27 @@ int main(int argc, char *argv[]) {
   const char* index_path = argv[arg];
   const char* expr = argv[arg + 1];
 
-  // Matches must end with a space, so they are complete words.
+  // Word lists ("@name") are in $NUTRIMATIC_LISTS, or else in "lists" next
+  // to the index.
   LazyExprFilter filter;
+  const char* lists = getenv("NUTRIMATIC_LISTS");
+  if (lists != NULL && *lists != '\0') {
+    filter.SetListDirectory(lists);
+  } else {
+    std::string dir(index_path);
+    size_t slash = dir.rfind('/');
+    dir = (slash == std::string::npos) ? "lists" : dir.substr(0, slash) + "/lists";
+    filter.SetListDirectory(dir);
+  }
+
+  // Matches must end with a space, so they are complete words.
   const char *p = filter.Parse(expr, true);
   if (p == NULL || *p != '\0') {
-    fprintf(stderr, "error: can't parse \"%s\"\n", p ? p : expr);
+    if (!filter.Error().empty()) {
+      fprintf(stderr, "error: %s\n", filter.Error().c_str());
+    } else {
+      fprintf(stderr, "error: can't parse \"%s\"\n", p ? p : expr);
+    }
     return 2;
   }
 

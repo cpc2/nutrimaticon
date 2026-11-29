@@ -24,6 +24,7 @@
   <li><a href="#syntax_anagram">&lt;Anagrams&gt;</a>
   <li><a href="#syntax_pattern">=Pattern Words=</a>
   <li><a href="#syntax_qat">Misprints, Not, Reversal, Lengths</a>
+  <li><a href="#syntax_lists">@Word Lists</a>
   </ul>
 <li><a href="#examples">Examples from MSPH 12(3)</a>
   <ul>
@@ -263,6 +264,27 @@ Pattern words (<tt>=...=</tt>) can be reversed or length-limited but not
 negated or misprinted. A misprint of a very loose pattern (such as an
 anagram of wildcards) has to consider every letter in every position, so it
 can run out of time or memory; misprints of mostly-known words are fast.</p>
+
+<h4><a name="syntax_lists">@Word Lists</a></h4>
+
+<p><tt><b>@</b><em>name</em></tt> matches one whole entry of a word list:
+a part of speech, such as <tt>@noun</tt> or <tt>@adj</tt> (from Wiktionary,
+with plurals and verb forms), or a kind of thing, such as <tt>@film</tt>,
+<tt>@country</tt> or <tt>@actor</tt> (names and aliases from Wikidata). The
+<a href="/#lists">home page</a> lists them all. For example,
+<tt><a href="/?q=%22%40adj%20%40noun%22%26%3Cdaredevil%3E">"@adj @noun"&amp;&lt;daredevil&gt;</a></tt>
+finds an adjective and a noun that anagram "daredevil" ("dear devil"), and
+<tt><a href="/?q=%22%40noun%22%26%22%3Dabccba%3D%22">"@noun"&amp;"=abccba="</a></tt>
+finds nouns spelled like "hannah".</p>
+
+<p>Entries can have spaces of their own (<tt>@film</tt> matches "the
+godfather" even inside quotes), and lists work with everything else:
+anagrams (<tt>&lt;(@noun)s&gt;</tt>), misprints (<tt>`@film</tt>, a film title
+with one letter wrong), <tt>!@noun</tt> and <tt>~@word</tt> (a word
+backwards). A list name ends at the first character that isn't a letter or
+digit, so write <tt>(@noun)s</tt> to add an s. Word types are "can be": a word
+is in every list for the parts of speech it has, so "light" is a noun, a
+verb and an adjective.</p>
 
 <h2><a name="examples">Examples from MSPH 12(3)</a></h2>
 

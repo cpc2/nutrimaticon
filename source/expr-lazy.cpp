@@ -1,6 +1,7 @@
 #include "index.h"
 #include "search.h"
 #include "expr-lazy.h"
+#include "word-list.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -31,6 +32,7 @@ enum Kind : unsigned char {
   K_EXCL,   // term a, whose variables can't be any of the letters in set
   K_NOT,    // anything a doesn't match
   K_HAM,    // a string a matches with exactly one letter changed (misprint)
+  K_DICT,   // the rest of an entry of word list a, from its node b
 };
 
 // Pattern-word letters (written inside =...=, as in "=abccba=") stand for
@@ -211,6 +213,7 @@ class LazyExprEngine {
       case K_EXCL: n.nullable = nodes[n.a].nullable; break;
       case K_NOT: n.nullable = !nodes[n.a].nullable; break;
       case K_HAM: n.nullable = false; break;
+      case K_DICT: n.nullable = WordList::terminal(n.set); break;
       case K_CAT: n.nullable = nodes[n.a].nullable && nodes[n.b].nullable; break;
       case K_STAR: n.nullable = true; break;
       case K_OR:
@@ -264,6 +267,7 @@ class LazyExprEngine {
       case K_STAR: case K_EXCL: n.first = nodes[n.a].first; break;
       case K_NOT: n.first = ALL_SLOTS; break;
       case K_HAM: n.first = nodes[n.a].first | NONSPACE; break;
+      case K_DICT: n.first = n.set & ALL_SLOTS; break;
       case K_CAT:
         n.first = nodes[n.a].first |
                   (nodes[n.a].nullable ? nodes[n.b].first : 0);
@@ -380,6 +384,40 @@ class LazyExprEngine {
     n.kind = K_NOT;
     n.a = a;
     n.b = -1;
+    return Intern(n);
+  }
+
+  // Word lists ("@name"), loaded from list_dir as patterns use them.
+  std::string list_dir = ".";
+  std::vector<std::unique_ptr<WordList>> lists;
+  std::unordered_map<std::string, int> list_ids;
+  std::string error;  // why parsing failed, if it wasn't a syntax error
+
+  int LoadList(std::string const& name) {
+    auto found = list_ids.find(name);
+    if (found != list_ids.end()) return found->second;
+    std::unique_ptr<WordList> list(new WordList);
+    std::string why;
+    if (!list->Open(list_dir + "/" + name + ".list", &why)) {
+      error = "unknown list @" + name;  // (why has paths; don't show them)
+      if (getenv("NUTRIMATIC_DEBUG") != NULL) error += " (" + why + ")";
+      return -1;
+    }
+    lists.push_back(std::move(list));
+    list_ids[name] = lists.size() - 1;
+    return lists.size() - 1;
+  }
+
+  // The rest of the entries of a word list from one of its nodes. Every
+  // node leads to an entry, so these never need liveness checks.
+  Id Dict(int list, uint32_t node) {
+    const uint64_t mask = lists[list]->mask(node);
+    if ((mask & ALL_SLOTS) == 0) return WordList::terminal(mask) ? EPS : EMPTY;
+    Node n = {};
+    n.kind = K_DICT;
+    n.set = mask;
+    n.a = list;
+    n.b = node;
     return Intern(n);
   }
 
@@ -510,6 +548,14 @@ class LazyExprEngine {
       case K_HAM:
         out = Ham(Reverse(nodes[n].a));
         break;
+      case K_DICT: {
+        // (Only whole lists get reversed, before any searching.)
+        WordList const& list = *lists[nodes[n].a];
+        const uint32_t node = nodes[n].b;
+        assert(node == list.root(false) || node == list.root(true));
+        out = Dict(nodes[n].a, list.root(node == list.root(false)));
+        break;
+      }
       case K_OR:
       case K_AND: {
         std::vector<Id> kids = nodes[n].kids, r;
@@ -553,6 +599,7 @@ class LazyExprEngine {
       case K_EMPTY: out = kNever; break;
       case K_EPS: case K_STAR: case K_NOT: out = 0; break;
       case K_HAM: out = MinLetters(node.a, memo); break;
+      case K_DICT: out = WordList::terminal(node.set) ? 0 : 1; break;
       case K_SET: out = ((node.set >> SlotOf(' ')) & 1) ? 0 : 1; break;
       case K_VAR: out = 1; break;
       case K_EXCL: out = MinLetters(node.a, memo); break;
@@ -876,6 +923,11 @@ class LazyExprEngine {
 
       case K_NOT:
         out = Not(Derive(nodes[n].a, slot));
+        break;
+
+      case K_DICT:
+        if ((nodes[n].set >> slot) & 1)
+          out = Dict(nodes[n].a, lists[nodes[n].a]->child(nodes[n].b, slot));
         break;
 
       case K_HAM: {
@@ -1215,6 +1267,17 @@ class LazyExprEngine {
       in_block = false;
       if (p == NULL || *p != '=') return NULL;
       return p + 1;
+    } else if (*p == '@') {
+      // A word list: one whole entry (which may have spaces of its own).
+      const char* q = p + 1;
+      while ((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9')) ++q;
+      if (q == p + 1) return NULL;
+      const int list = LoadList(std::string(p + 1, q));
+      if (list < 0) return NULL;
+      Id atom = Dict(list, lists[list]->root(false));
+      if (!quoted) atom = Cat(space_star, Cat(atom, space_star));
+      *out = atom;
+      return q;
     } else if (in_block && *p >= 'a' && *p <= 'z') {
       Id atom = Var(*p - 'a');
       if (!quoted) atom = Cat(space_star, Cat(atom, space_star));
@@ -1332,8 +1395,15 @@ LazyExprFilter::LazyExprFilter()
 
 LazyExprFilter::~LazyExprFilter() {}
 
+void LazyExprFilter::SetListDirectory(std::string const& dir) {
+  engine->list_dir = dir;
+}
+
+std::string const& LazyExprFilter::Error() const { return engine->error; }
+
 const char* LazyExprFilter::Parse(const char* expr, bool trailing_space) {
   pattern = EMPTY;
+  engine->error.clear();
   const char* p = engine->ParseExpr(expr, &pattern, false);
   this->trailing_space = trailing_space;
   SetReversed(false);
