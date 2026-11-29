@@ -81,7 +81,18 @@ change to scoring, sources or weights actually helps. Query types (`--types`)
 cover partial fills, anagrams with and without word lengths, and letter
 strings with unknown word breaks; `--cases FILE` runs real queries instead
 (one `answer<TAB>query<TAB>source` line each, e.g. the letters a solver
-actually extracted, taken from published solutions).
+actually extracted, taken from published solutions). `--ignore-spaces` counts
+any word breaks of the answer's letters as a hit (hunt answers are entered
+without spaces), and `--min-letters`/`--max-letters` pick the answer lengths
+(4 to 24 by default).
+
+With a node limit (`NUTRIMATIC_MAX_NODES`, which the web interface sets),
+`find-expr` searches patterns of 15 or more letters with a lookahead: each
+partial match is also charged an estimated cost for the letters it still has
+to match, so the search reaches the end of long phrases instead of spending
+its nodes on short prefixes. Those results are sorted and printed when the
+search stops. `NUTRIMATIC_LETTER_COST` sets the cost per letter (0.15; 0
+turns it off) and `NUTRIMATIC_LOOKAHEAD_MIN` the length it starts at.
 
 `tools/benchmark.sh INDEX tools/bench-queries.txt FIND-EXPR...` compares the
 speed and memory use of `find-expr` builds on the same index.

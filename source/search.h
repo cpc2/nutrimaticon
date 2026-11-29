@@ -55,6 +55,22 @@ class SearchDriver {
     context_order = max_order;
   }
 
+  // Lookahead for patterns whose matches all have at least `letters`
+  // letters: each queued node's priority is also multiplied by
+  // letter_cost ^ (letters it still has to match), an estimate of what
+  // matching them will cost. Plain best-first search otherwise expands
+  // every short prefix that scores better than the whole of the best long
+  // match (with gaps, that's most of them), and runs out of nodes before it
+  // reaches the end of a long phrase. The estimate can't bound the score
+  // of what's left, so results come out of order: they're held, and
+  // returned best first when the search ends or finish() is called.
+  void set_lookahead(double letter_cost, int letters);
+  bool holds_results() const { return !lookahead.empty(); }
+
+  // Stops searching: step() returns the held results, best first, and
+  // then the end (text == NULL).
+  void finish() { finishing = true; }
+
   // Diagnostics
   size_t queue_size() const { return heap.size(); }
   size_t arena_size() const { return arena_used; }
@@ -73,11 +89,12 @@ class SearchDriver {
 
   // A queue entry: the best not-yet-visited child of some expanded node.
   struct Entry {
-    double priority;      // scale * count of arena[kid]
+    double priority;      // scale * count of arena[kid] (* lookahead)
     double scale;         // restart penalty applied to this sibling group
     uint64_t kid;         // arena index
     int crumb;            // breadcrumb of the parent (-1 at the root)
     SearchFilter::State state;  // filter state of the parent
+    int letters;          // letters matched up to the parent
   };
 
   struct Crumb {
@@ -115,6 +132,14 @@ class SearchDriver {
   double context_penalty = 0;
   int context_order = 0;
   std::unordered_map<std::string, Context> contexts;
+  double ahead(int letters, char ch) const {
+    if (lookahead.empty()) return 1.0;
+    if (ch != ' ' && ch != '\0') ++letters;
+    return lookahead[std::min<size_t>(letters, lookahead.size() - 1)];
+  }
+  std::vector<double> lookahead;  // by letters matched; empty if off
+  std::vector<std::pair<double, const char*>> held;  // results, a heap
+  bool finishing = false;
   std::vector<IndexReader::Choice> lookup;
 };
 

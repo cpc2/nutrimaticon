@@ -194,8 +194,11 @@ soft, hard = resource.getrlimit(resource.RLIMIT_AS)
 if hard == -1 or hard > 2048 * 1024 * 1024: hard = 2048 * 1024 * 1024
 resource.setrlimit(resource.RLIMIT_AS, (hard, hard))
 
+# With the limit, find-expr stops there itself, after printing any results
+# it held back to sort (long patterns) and before the final "# count" line.
 proc = subprocess.Popen([binary, index, query],
     preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_DFL),
+    env=dict(os.environ, NUTRIMATIC_MAX_NODES=str(max_computation)),
     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 print(RESULT_PAGE_BEGIN % {"query": html.escape(query)})

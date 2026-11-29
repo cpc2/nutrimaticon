@@ -14,10 +14,11 @@
 // Builds a tiny index containing yes and no, and checks that searching it
 // for expr finds yes (or nothing, if yes is NULL) and not no. With reversed,
 // does the same with a reversed index and the reversed pattern; with
-// context, with context splicing on (as find-expr runs).
+// context, with context splicing on (as find-expr runs); with lookahead,
+// with the lookahead for long patterns on (which holds results back).
 static void TestIndexDirection(const char *expr, const char *yes,
                                const char *no, bool reversed,
-                               bool context) {
+                               bool context, bool lookahead = false) {
   // Write index
 
   FILE *fp = fopen("test-expr.index", "wb");
@@ -62,7 +63,12 @@ static void TestIndexDirection(const char *expr, const char *yes,
   IndexReader reader(fp);
   SearchDriver sd(&reader, &filter, filter.start(), 1e-6);
   if (context) sd.set_context_splicing(1e-2, 3);
-  sd.next();
+  if (lookahead) sd.set_lookahead(0.2, filter.MinLetters());
+  // (Splicing makes the search endless, and the lookahead holds results
+  // until the search stops, so stop it as find-expr's node limit would.)
+  long steps = 0;
+  auto next = [&]() { while (!sd.step()) if (++steps == 100000) sd.finish(); };
+  next();
 
   // Verify results
 
@@ -88,7 +94,7 @@ static void TestIndexDirection(const char *expr, const char *yes,
     exit(1);
   } else {
     double score = sd.score;
-    sd.next();
+    next();
     if (sd.text != NULL && sd.score >= score) {
       fprintf(stderr, "FAIL: [%s] %s -> \"%s\" (extra)\n", expr, dir, sd.text);
       exit(1);
@@ -103,6 +109,22 @@ static void TestIndex(const char *expr, const char *yes, const char *no) {
   for (bool context : {false, true}) {
     TestIndexDirection(expr, yes, no, false, context);
     TestIndexDirection(expr, yes, no, true, context);
+  }
+  TestIndexDirection(expr, yes, no, false, false, true);
+  TestIndexDirection(expr, yes, no, true, false, true);
+}
+
+static void TestMinLetters(const char* expr, int want) {
+  LazyExprFilter filter;
+  const char *p = filter.Parse(expr, true);
+  if (p == NULL || *p != '\0') {
+    fprintf(stderr, "FAIL: can't parse \"%s\"\n", expr);
+    exit(1);
+  }
+  if (filter.MinLetters() != want) {
+    fprintf(stderr, "FAIL: [%s] min letters %d (expected %d)\n", expr,
+            filter.MinLetters(), want);
+    exit(1);
   }
 }
 
@@ -249,6 +271,41 @@ int main(int argc, char *argv[]) {
       "=ab= =ba= ",
       "no on ",
       "no no ");
+
+  // Lookahead: the fewest letters in a match.
+  TestMinLetters("\"a_b\"", 3);
+  TestMinLetters("a b c", 3);
+  TestMinLetters("<abc>", 3);
+  TestMinLetters("<ab_>&\"__ _\"", 3);
+  TestMinLetters("a|bc", 1);
+  TestMinLetters("_*", 0);
+  TestMinLetters("\"_* _*ing\"", 3);
+  TestMinLetters("=abccba=", 6);
+
+  // Results held by the lookahead still come out best first.
+  {
+    FILE *fp = fopen("test-expr.index", "wb");
+    IndexWriter writer(fp);
+    const char* phrases[] = {"pa ", "pab ", "pac ", "pad "};
+    const int counts[] = {50, 7, 30, 1};
+    for (int i = 0; i < 4; ++i) writer.next(phrases[i], 0, counts[i]);
+    writer.next(NULL, 0, 0);
+    fclose(fp);
+    LazyExprFilter filter;
+    filter.Parse("pa_|pa", true);
+    fp = fopen("test-expr.index", "rb");
+    IndexReader reader(fp);
+    SearchDriver sd(&reader, &filter, filter.start(), 1e-6);
+    sd.set_lookahead(0.2, 3);
+    std::string order;
+    for (sd.next(); sd.text != NULL; sd.next()) order += sd.text;
+    if (order != "pa pac pab pad ") {
+      fprintf(stderr, "FAIL: lookahead order \"%s\"\n", order.c_str());
+      exit(1);
+    }
+    fclose(fp);
+    remove("test-expr.index");
+  }
 
   return 0;
 }

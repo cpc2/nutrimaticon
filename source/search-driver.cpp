@@ -20,10 +20,22 @@ SearchDriver::SearchDriver(const IndexReader* r,
   seed.priority = seed.scale * reader->count();
   seed.crumb = -1;
   seed.state = start;
+  seed.letters = 0;
   push(seed);
 
   text = NULL;
   score = 0;
+}
+
+void SearchDriver::set_lookahead(double letter_cost, int letters) {
+  lookahead.clear();
+  if (letter_cost <= 0.0 || letter_cost >= 1.0 || letters <= 0) return;
+  // lookahead[n] = letter_cost ^ (letters - n), for n letters matched.
+  lookahead.assign(letters + 1, 1.0);
+  for (int n = letters - 1; n >= 0; --n)
+    lookahead[n] = lookahead[n + 1] * letter_cost;
+  assert(heap.size() == 1);  // only the seed so far
+  heap[0].priority *= ahead(0, '\0');
 }
 
 uint64_t SearchDriver::add_kid(int64_t count, IndexReader::Node node,
@@ -79,7 +91,14 @@ bool SearchDriver::step() {
   char ch;
   SearchFilter::State state;
   for (;;) {
-    if (heap.empty()) {
+    if (finishing || heap.empty()) {
+      if (!held.empty()) {
+        std::pop_heap(held.begin(), held.end());
+        score = held.back().first;
+        text = held.back().second;
+        held.pop_back();
+        return true;
+      }
       text = NULL;
       score = 0;
       return true;
@@ -94,7 +113,9 @@ bool SearchDriver::step() {
     if (!(me.bits & FLAG_LAST)) {
       Entry sib = next;
       sib.kid = next.kid + 1;
-      sib.priority = sib.scale * kid(sib.kid).count;
+      const Kid& k = kid(sib.kid);
+      sib.priority = sib.scale * k.count *
+                     ahead(sib.letters, (char) ((k.bits >> 48) & 0xFF));
       push(sib);
     }
 
@@ -105,6 +126,7 @@ bool SearchDriver::step() {
   }
 
   const int64_t count = me.count;
+  const int letters = next.letters + (ch != ' ' && ch != '\0');
   const uint64_t node_bits = me.bits & NODE_MASK;
   const IndexReader::Node node =
       (node_bits == NODE_MASK) ? (IndexReader::Node) -1 : node_bits;
@@ -119,12 +141,26 @@ bool SearchDriver::step() {
   }
 
   if (valid > 0) {
-    // Insertion sort by decreasing count (fan-out is at most ~40).
-    for (size_t i = 1; i < valid; ++i) {
-      IndexReader::Choice c = tmp[i];
-      size_t j = i;
-      for (; j > 0 && tmp[j - 1].count < c.count; --j) tmp[j] = tmp[j - 1];
-      tmp[j] = c;
+    // Insertion sort by decreasing priority (fan-out is at most ~40).
+    if (lookahead.empty()) {
+      for (size_t i = 1; i < valid; ++i) {
+        IndexReader::Choice c = tmp[i];
+        size_t j = i;
+        for (; j > 0 && tmp[j - 1].count < c.count; --j) tmp[j] = tmp[j - 1];
+        tmp[j] = c;
+      }
+    } else {
+      // (A letter brings the end closer, so it can outrank a space.)
+      auto key = [&](IndexReader::Choice const& c) {
+        return c.count * ahead(letters, c.ch);
+      };
+      for (size_t i = 1; i < valid; ++i) {
+        IndexReader::Choice c = tmp[i];
+        const double kc = key(c);
+        size_t j = i;
+        for (; j > 0 && key(tmp[j - 1]) < kc; --j) tmp[j] = tmp[j - 1];
+        tmp[j] = c;
+      }
     }
 
     Crumb new_crumb;
@@ -143,9 +179,10 @@ bool SearchDriver::step() {
     Entry child;
     child.scale = next.scale;
     child.kid = first;
-    child.priority = child.scale * tmp[0].count;
+    child.priority = child.scale * tmp[0].count * ahead(letters, tmp[0].ch);
     child.crumb = crumb;
     child.state = state;
+    child.letters = letters;
     push(child);
   }
 
@@ -161,8 +198,14 @@ bool SearchDriver::step() {
 
     auto ib = seen.insert(std::move(buffer));
     if (ib.second) {
+      const double found = next.scale * count;  // (without the lookahead)
+      if (!lookahead.empty()) {
+        held.emplace_back(found, ib.first->c_str());
+        std::push_heap(held.begin(), held.end());
+        return false;
+      }
       text = ib.first->c_str();
-      score = next.priority;
+      score = found;
       return true;
     }
   }
@@ -185,9 +228,10 @@ void SearchDriver::push_splices(Entry const& from, IndexReader::Node node,
     again.scale = from.scale * count / reader->count() * restart;
     again.kid = add_kid(reader->count(), reader->root(), ' ',
                         FLAG_LAST | FLAG_KEEP_STATE | FLAG_SPLICE);
-    again.priority = again.scale * reader->count();
+    again.priority = again.scale * reader->count() * ahead(from.letters, ' ');
     again.crumb = from.crumb;
     again.state = state;
+    again.letters = from.letters;
     push(again);
   }
 
@@ -215,9 +259,10 @@ void SearchDriver::push_splices(Entry const& from, IndexReader::Node node,
       again.scale = from.scale * count / c.count * context_penalty;
       again.kid = add_kid(c.count, c.node, ' ',
                           FLAG_LAST | FLAG_KEEP_STATE | FLAG_SPLICE);
-      again.priority = again.scale * c.count;
+      again.priority = again.scale * c.count * ahead(from.letters, ' ');
       again.crumb = from.crumb;
       again.state = state;
+      again.letters = from.letters;
       push(again);
       break;
     }

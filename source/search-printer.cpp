@@ -14,14 +14,22 @@ void PrintAll(SearchDriver* d, bool reversed) {
   const char* max_env = getenv("NUTRIMATIC_MAX_NODES");
   const long long max_nodes = max_env ? atoll(max_env) : 0;
 
+  // At the limit, the driver hands over any results it's holding (see
+  // SearchDriver::set_lookahead) before the final "# count" line, so a
+  // reader that stops at that line still gets them.
   long long count = 0;
+  bool stopped = false;
   std::string text;
   for (;;) {
-    if (!(++count % 100000)) {
+    ++count;
+    if (!stopped && max_nodes > 0 && count > max_nodes) {
+      d->finish();
+      stopped = true;
+    }
+    if (!stopped && !(count % 100000) && !(max_nodes > 0 && count >= max_nodes)) {
       printf("# %lld\n", count);
       fflush(stdout);
     }
-    if (max_nodes > 0 && count > max_nodes) break;
     if (d->step()) {
       if (d->text == NULL) break;
       int len = strlen(d->text);
@@ -35,4 +43,5 @@ void PrintAll(SearchDriver* d, bool reversed) {
       }
     }
   }
+  if (stopped) printf("# %lld\n", max_nodes);
 }

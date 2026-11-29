@@ -105,6 +105,24 @@ int main(int argc, char *argv[]) {
   IndexReader reader(fp);
   SearchDriver driver(&reader, &filter, filter.start(), root_penalty);
   if (use_context) driver.set_context_splicing(context_penalty, context_order);
+
+  // Lookahead for long patterns (see SearchDriver::set_lookahead). It holds
+  // results until the search stops, so it's only on with a node limit
+  // (NUTRIMATIC_MAX_NODES, which cgi-search.py sets). On the full English
+  // Wikipedia index with 1M nodes, cost 0.15 found 83.8% of 15-40 letter
+  // cluephrases with 30% of their letters unknown (68.3% without), ranked
+  // 57.8% of real hunt cases with 25% of letters unknown first (54.7%), and
+  // more novel anagram answers (31.4% first, from 24.8%), without changing
+  // short queries. (Costs 0.1-0.3 did about as well; 0.03 was too strong.)
+  // NUTRIMATIC_LETTER_COST=0 turns it off.
+  const double letter_cost = env_double("NUTRIMATIC_LETTER_COST", 0.15);
+  const int lookahead_min = (int) env_double("NUTRIMATIC_LOOKAHEAD_MIN", 15);
+  const char* max_nodes = getenv("NUTRIMATIC_MAX_NODES");
+  if (max_nodes != NULL && atoll(max_nodes) > 0) {
+    const int letters = filter.MinLetters();
+    if (letters >= lookahead_min && letters < 1000)
+      driver.set_lookahead(letter_cost, letters);
+  }
   PrintAll(&driver, backward);
   if (getenv("NUTRIMATIC_DEBUG") != NULL) filter.PrintStats(stderr);
   return 0;

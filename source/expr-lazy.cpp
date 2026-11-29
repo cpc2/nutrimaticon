@@ -492,6 +492,45 @@ class LazyExprEngine {
     return out;
   }
 
+  // The fewest letters (characters other than space) in any match, or a
+  // lower bound on it (for K_AND, the most of the operands' minimums).
+  int MinLetters(Id n, std::unordered_map<Id, int>* memo) {
+    const int kNever = 1 << 20;
+    auto found = memo->find(n);
+    if (found != memo->end()) return found->second;
+    Node const& node = nodes[n];
+    int out = 0;
+    switch (node.kind) {
+      case K_EMPTY: out = kNever; break;
+      case K_EPS: case K_STAR: out = 0; break;
+      case K_SET: out = ((node.set >> SlotOf(' ')) & 1) ? 0 : 1; break;
+      case K_VAR: out = 1; break;
+      case K_EXCL: out = MinLetters(node.a, memo); break;
+      case K_CAT:
+        out = std::min(kNever, MinLetters(node.a, memo) +
+                                   MinLetters(node.b, memo));
+        break;
+      case K_OR:
+        out = kNever;
+        for (Id k : node.kids) out = std::min(out, MinLetters(k, memo));
+        break;
+      case K_AND:
+        for (Id k : node.kids) out = std::max(out, MinLetters(k, memo));
+        break;
+      case K_PERM: {
+        std::vector<Id> parts = perm_parts[node.a];
+        for (size_t i = 0; i < parts.size(); ++i) {
+          int count = PermCount(nodes[n], i);
+          if (count > 0)
+            out = std::min(kNever, out + count * MinLetters(parts[i], memo));
+        }
+        break;
+      }
+    }
+    (*memo)[n] = out;
+    return out;
+  }
+
   // Roughly how many viable strings of up to `depth` characters start a
   // match (spaces that don't change the state aren't counted). Lower means
   // the pattern is more constrained at its start.
@@ -1157,6 +1196,11 @@ bool LazyExprFilter::PreferReversed() const {
   if (getenv("NUTRIMATIC_DEBUG") != NULL)
     fprintf(stderr, "branching: forward %g, reversed %g\n", f, b);
   return b * 4 < f;
+}
+
+int LazyExprFilter::MinLetters() const {
+  std::unordered_map<Id, int> memo;
+  return engine->MinLetters(start_state, &memo);
 }
 
 bool LazyExprFilter::is_accepting(State state) const {

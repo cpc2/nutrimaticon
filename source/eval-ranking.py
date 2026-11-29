@@ -43,7 +43,7 @@ def normalize(text):
     return " ".join(re.findall(r"[a-z0-9]+", text))
 
 
-def load_answers(paths):
+def load_answers(paths, min_letters=4, max_letters=24):
     answers = set()
     for path in paths:
         for line in open(path, encoding="utf-8", errors="replace"):
@@ -53,7 +53,8 @@ def load_answers(paths):
                 continue
             answer = normalize(fields[0].replace("/", " "))
             letters = answer.replace(" ", "")
-            if 4 <= len(letters) <= 24 and answer.count(" ") <= 5:
+            if (min_letters <= len(letters) <= max_letters and
+                    answer.count(" ") <= max(5, (max_letters - 4) // 4)):
                 answers.add(answer)
     return sorted(answers)
 
@@ -120,10 +121,21 @@ def run(args, query, nodes, extra_env=None):
     return results
 
 
-def rank_of(answer, results):
-    for i, (_, text) in enumerate(results):
-        if text == answer:
-            return i + 1
+def rank_of(answer, results, ignore_spaces=False):
+    if not ignore_spaces:
+        for i, (_, text) in enumerate(results):
+            if text == answer:
+                return i + 1
+        return None
+    # Rank among distinct letter strings: "tow rope" finds "towrope", and
+    # "cowrote" after "co wrote" doesn't count as another result.
+    want = answer.replace(" ", "")
+    seen = set()
+    for _, text in results:
+        letters = text.replace(" ", "")
+        if letters == want:
+            return len(seen) + 1
+        seen.add(letters)
     return None
 
 
@@ -153,6 +165,13 @@ def main():
     parser.add_argument("--cases",
                         help="TSV of real cases (answer, query, ...) to run "
                              "instead of generating queries from answers")
+    parser.add_argument("--ignore-spaces", action="store_true",
+                        help="count a result with the answer's letters as a "
+                             "hit, whatever its word breaks (as when hunt "
+                             "answers are entered without spaces)")
+    parser.add_argument("--min-letters", type=int, default=4)
+    parser.add_argument("--max-letters", type=int, default=24,
+                        help="answers with more or fewer letters are skipped")
     parser.add_argument("answers", nargs="*")
     args = parser.parse_args()
 
@@ -166,7 +185,8 @@ def main():
         answers = sorted(cases)
         types = ["real"]
     else:
-        answers = load_answers(args.answers)
+        answers = load_answers(args.answers, args.min_letters,
+                               args.max_letters)
         rng = random.Random(args.seed)
         if args.sample and args.sample < len(answers):
             answers = rng.sample(answers, args.sample)
@@ -178,7 +198,8 @@ def main():
         out = []
         for qtype, query in queries:
             out.append((answer, kind, qtype, query,
-                        rank_of(answer, run(args, query, args.nodes))))
+                        rank_of(answer, run(args, query, args.nodes),
+                                args.ignore_spaces)))
         return out
 
     with ThreadPoolExecutor(args.jobs) as pool:

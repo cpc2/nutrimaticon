@@ -39,6 +39,9 @@ class LazyExprFilter: public SearchFilter {
   bool PreferReversed() const;
 
   State start() const { return start_state; }
+
+  // The fewest letters (non-space characters) in any match (a lower bound).
+  int MinLetters() const;
   bool is_accepting(State state) const override;
   bool has_transition(State from, char ch, State* to) const override;
   int quick_transition(State from, char ch) const override;
