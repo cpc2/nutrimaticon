@@ -40,5 +40,5 @@ class NutrimaticConan(conan.ConanFile):
         meson = conan.tools.meson.Meson(self)
         meson.install()
         source_root, output_dir = self.recipe_folder, self.package_folder
-        conan.tools.files.copy(self, "cgi_scripts/*", source_root, output_dir)
+        conan.tools.files.copy(self, "web/*", source_root, output_dir)
         conan.tools.files.copy(self, "web_static/*", source_root, output_dir)

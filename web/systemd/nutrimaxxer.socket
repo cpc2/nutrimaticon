@@ -1,0 +1,16 @@
+# Listens on Nutrimaxxer's port and starts nutrimaxxer.service on the first
+# request; the service exits again after 10 idle minutes (--idle-exit), so
+# nothing runs between visits. Install as a user unit:
+#   cp web/systemd/nutrimaxxer.* ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now nutrimaxxer.socket
+# (and `loginctl enable-linger` so it runs without a login session).
+
+[Unit]
+Description=Nutrimaxxer web server socket
+
+[Socket]
+ListenStream=127.0.0.1:8642
+
+[Install]
+WantedBy=sockets.target

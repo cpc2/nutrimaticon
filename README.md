@@ -224,38 +224,34 @@ drive (an SMR one especially) is limited by seeking and can be 10x slower.
 
 ### Serving the web interface
 
-If you want to run the [nutrimatic.org](https://nutrimatic.org/) style
-interface, point a web server at the `web_static/` directory, and for
-root requests have it launch `cgi_scripts/cgi-search.py` with
-`$NUTRIMATIC_FIND_EXPR` set to the `find-expr` binary and `$NUTRIMATIC_INDEX`
-set to the index you built.
-
-(You might want to use `install_to_dir.py` which will copy executables,
-CGI scripts, and static content to the directory of your choice.)
-
-For example, you could adapt this [nginx](https://www.nginx.com/) config:
+`web/nutrimaxxer.py` (Nutrimaxxer) is a small web server for the
+[nutrimatic.org](https://nutrimatic.org/) style interface. It needs only
+Python 3 (no packages), and it serves `web_static/` too:
 
 ```
-location /my-nutrimatic/ {
-  # Serve static files (change /home/me/nutrimatic_install to your install dir)
-  alias /home/me/nutrimatic_install/web_static/;
-
-  # For root requests, run the CGI script
-  location = /my-nutrimatic/ {
-    fastcgi_pass unix:/var/run/fcgiwrap.socket;
-    fastcgi_buffering off;  # send results as soon as we find them
-    include /etc/nginx/fastcgi_params;
-    gzip off;  # gzip compression also causes buffering
-
-    # (change /home/me/nutrimatic_install to your install dir)
-    fastcgi_param SCRIPT_FILENAME /home/me/nutrimatic_install/cgi_scripts/cgi-search.py;
-    fastcgi_param NUTRIMATIC_FIND_EXPR /home/me/nutrimatic_install/bin/find-expr;
-
-    # (change to wherever you put your index file)
-    fastcgi_param NUTRIMATIC_INDEX /home/me/nutrimatic_install/wiki-merged.index;
-  }
-}
+web/nutrimaxxer.py --find-expr build/find-expr --index wiki-merged.index
 ```
+
+Then open http://localhost:8080/. `NAME.rev.index` next to the index is used
+too. Results show up as they are found and fill columns left to right
+(scroll sideways, or use the mouse wheel); "more" adds the next 200. Hover a
+result for its score and enumeration, and click it to copy it. Press `/` to
+jump to the search box; recent searches are offered as you type.
+
+Options: `--port` (default 8080), `--host` (default 127.0.0.1, this machine
+only; use 0.0.0.0 to serve your network), `--searches` (searches run at once,
+default 3), and per-search limits `--cpu-seconds` (30) and `--memory-mb`
+(2048). Each search stops after 1M index nodes, with a link to try twice as
+hard. The binary and index can also be set with `$NUTRIMATIC_FIND_EXPR` and
+`$NUTRIMATIC_INDEX`.
+
+To put it on a public site, run it behind a reverse proxy, with buffering
+off so results stream (for nginx, `proxy_pass http://127.0.0.1:8080;` and
+`proxy_buffering off;`).
+
+To use no resources between visits, run it with systemd socket activation:
+`web/systemd/` has user units that listen on 127.0.0.1:8642, start the server
+on the first request and let it exit after 10 idle minutes (`--idle-exit`).
 
 ### Reproducing public versions
 
