@@ -207,6 +207,11 @@ SYNTAX = [
   ("=abccba=",
    "pattern word: same letters same, different letters different "
    "(<a href=usage.html#syntax_pattern>details</a>)"),
+  ("`bonge, ?`bonge", "misprint: exactly / at most one letter wrong "
+   "(<a href=usage.html#syntax_qat>Qat-style operators</a>)"),
+  ("!expr, ~expr", "doesn't match expr; expr backwards"),
+  ("7:expr, 5-7:expr", "length in letters (also 7-: and -7:)"),
+  ("/triangle, expr/letters", "anagram; expr made only from these letters"),
   ("_ (underscore)", "alphanumeric, not space: [a-z0-9]"),
   ("# (number sign)", "digit: [0-9]"),
   ("- (hyphen)", "optional space: ( ?)"),

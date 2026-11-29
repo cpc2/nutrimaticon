@@ -29,6 +29,8 @@ enum Kind : unsigned char {
   K_PERM,   // anagram: a = index into perm_parts, kids = packed part counts
   K_VAR,    // pattern-word letter: a = variable (0-25)
   K_EXCL,   // term a, whose variables can't be any of the letters in set
+  K_NOT,    // anything a doesn't match
+  K_HAM,    // a string a matches with exactly one letter changed (misprint)
 };
 
 // Pattern-word letters (written inside =...=, as in "=abccba=") stand for
@@ -47,6 +49,8 @@ const Id EPS = 1;
 // first so the liveness search tries to finish words before adding spaces.
 const int NSLOTS = 37;
 const uint64_t LETTERS = (uint64_t(1) << 26) - 1;
+const uint64_t ALL_SLOTS = (uint64_t(1) << NSLOTS) - 1;
+const uint64_t NONSPACE = ALL_SLOTS & ~(uint64_t(1) << 36);
 
 int SlotOf(unsigned char c) {
   if (c >= 'a' && c <= 'z') return c - 'a';
@@ -156,6 +160,10 @@ class TransTable {
 // instead of hanging. After the global budget, checks are skipped entirely.
 const int64_t LIVE_CHECK_BUDGET = 20000;
 const int64_t LIVE_TOTAL_BUDGET = 5000000;
+// ...or after creating this many new terms (misprints and negations of
+// complex patterns can make each state big), which bounds their memory.
+const size_t LIVE_NODE_BUDGET = 50000;
+const size_t LIVE_TOTAL_NODES = 2000000;
 
 }  // namespace
 
@@ -169,6 +177,7 @@ class LazyExprEngine {
     Intern(n);
     space = Set(uint64_t(1) << SlotOf(' '));
     space_star = Star(space);
+    all_star = Star(Set(ALL_SLOTS));
   }
 
   std::vector<Node> nodes;
@@ -176,8 +185,9 @@ class LazyExprEngine {
   NodeSet interned;
   uint32_t generation = 0;
   int64_t live_work = 0;
+  size_t live_nodes = 0;  // terms created by liveness checks
   int64_t live_checks = 0, live_giveups = 0;
-  Id space, space_star;
+  Id space, space_star, all_star;
 
   //
   // Hash-consed constructors with algebraic simplification. Keeping terms
@@ -199,6 +209,8 @@ class LazyExprEngine {
       case K_SET: n.nullable = false; break;
       case K_VAR: n.nullable = false; break;
       case K_EXCL: n.nullable = nodes[n.a].nullable; break;
+      case K_NOT: n.nullable = !nodes[n.a].nullable; break;
+      case K_HAM: n.nullable = false; break;
       case K_CAT: n.nullable = nodes[n.a].nullable && nodes[n.b].nullable; break;
       case K_STAR: n.nullable = true; break;
       case K_OR:
@@ -222,9 +234,12 @@ class LazyExprEngine {
     // do. So any term without K_AND (other than K_EMPTY) can still match.
     n.has_and = (n.kind == K_AND);
     n.vars = (n.kind == K_VAR) ? uint32_t(1) << n.a : 0;
-    if (n.kind == K_CAT || n.kind == K_STAR || n.kind == K_EXCL) {
+    if (n.kind == K_CAT || n.kind == K_STAR || n.kind == K_EXCL ||
+        n.kind == K_NOT || n.kind == K_HAM) {
       n.has_and = nodes[n.a].has_and || (n.b >= 0 && nodes[n.b].has_and);
       n.vars = nodes[n.a].vars | (n.b >= 0 ? nodes[n.b].vars : 0);
+      // (Like K_AND, these can match nothing even when a matches something.)
+      if (n.kind == K_NOT || n.kind == K_HAM) n.has_and = true;
     } else if (n.kind == K_PERM) {
       for (size_t i = 0; i < perm_parts[n.a].size(); ++i) {
         if (PermCount(n, i) > 0) {
@@ -247,6 +262,8 @@ class LazyExprEngine {
       case K_EMPTY: case K_EPS: n.first = 0; break;
       case K_SET: case K_VAR: n.first = n.set; break;
       case K_STAR: case K_EXCL: n.first = nodes[n.a].first; break;
+      case K_NOT: n.first = ALL_SLOTS; break;
+      case K_HAM: n.first = nodes[n.a].first | NONSPACE; break;
       case K_CAT:
         n.first = nodes[n.a].first |
                   (nodes[n.a].nullable ? nodes[n.b].first : 0);
@@ -353,6 +370,30 @@ class LazyExprEngine {
 
   Id Or(Id a, Id b) { return Or(std::vector<Id>{a, b}); }
 
+  // Complement (over all strings of index characters). Terms with
+  // variables can't be complemented (the parser doesn't allow it).
+  Id Not(Id a) {
+    if (a == EMPTY) return all_star;
+    if (a == all_star) return EMPTY;
+    if (nodes[a].kind == K_NOT) return nodes[a].a;
+    Node n = {};
+    n.kind = K_NOT;
+    n.a = a;
+    n.b = -1;
+    return Intern(n);
+  }
+
+  // Strings a matches with exactly one letter or digit changed to another
+  // (spaces stay where they are). Not for terms with variables either.
+  Id Ham(Id a) {
+    if (a == EMPTY || a == EPS) return EMPTY;
+    Node n = {};
+    n.kind = K_HAM;
+    n.a = a;
+    n.b = -1;
+    return Intern(n);
+  }
+
   Id And(std::vector<Id> const& in) {
     std::vector<Id> flat;
     bool has_eps = false;
@@ -380,6 +421,8 @@ class LazyExprEngine {
     n.kids = flat;
     return Intern(n);
   }
+
+  Id And(Id a, Id b) { return And(std::vector<Id>{a, b}); }
 
   // Anagram states differ only in how many of each part remain, so the list
   // of distinct parts is stored once per anagram (in perm_parts) and each
@@ -461,6 +504,12 @@ class LazyExprEngine {
       case K_STAR:
         out = Star(Reverse(nodes[n].a));
         break;
+      case K_NOT:
+        out = Not(Reverse(nodes[n].a));
+        break;
+      case K_HAM:
+        out = Ham(Reverse(nodes[n].a));
+        break;
       case K_OR:
       case K_AND: {
         std::vector<Id> kids = nodes[n].kids, r;
@@ -502,7 +551,8 @@ class LazyExprEngine {
     int out = 0;
     switch (node.kind) {
       case K_EMPTY: out = kNever; break;
-      case K_EPS: case K_STAR: out = 0; break;
+      case K_EPS: case K_STAR: case K_NOT: out = 0; break;
+      case K_HAM: out = MinLetters(node.a, memo); break;
       case K_SET: out = ((node.set >> SlotOf(' ')) & 1) ? 0 : 1; break;
       case K_VAR: out = 1; break;
       case K_EXCL: out = MinLetters(node.a, memo); break;
@@ -824,6 +874,26 @@ class LazyExprEngine {
         out = Cat(Derive(nodes[n].a, slot), n);
         break;
 
+      case K_NOT:
+        out = Not(Derive(nodes[n].a, slot));
+        break;
+
+      case K_HAM: {
+        // Either this character is right and the change comes later, or
+        // it's the changed one: a different letter or digit was meant.
+        const Id a = nodes[n].a;
+        std::vector<Id> terms = {Ham(Derive(a, slot))};
+        if ((NONSPACE >> slot) & 1) {
+          for (int other = 0; other < NSLOTS; ++other) {
+            if (other == slot || !((NONSPACE >> other) & 1)) continue;
+            if (!((nodes[a].first >> other) & 1)) continue;
+            terms.push_back(Derive(a, other));
+          }
+        }
+        out = Or(terms);
+        break;
+      }
+
       case K_OR:
       case K_AND: {
         const bool is_and = (nodes[n].kind == K_AND);
@@ -884,7 +954,8 @@ class LazyExprEngine {
   bool Live(Id start) {
     signed char known = nodes[start].live;
     if (known != 0) return known > 0;
-    if (live_work >= LIVE_TOTAL_BUDGET) return true;
+    if (live_work >= LIVE_TOTAL_BUDGET || live_nodes >= LIVE_TOTAL_NODES)
+      return true;
 
     ++live_checks;
     if (++generation == 0) {
@@ -900,6 +971,7 @@ class LazyExprEngine {
     stack.push_back({start, 0});
 
     int64_t work = 0;
+    const size_t nodes_before = nodes.size();
     bool found = false, gave_up = false;
     while (!stack.empty()) {
       Frame& top = stack.back();
@@ -913,7 +985,8 @@ class LazyExprEngine {
         found = true;
         break;
       }
-      if (++work > LIVE_CHECK_BUDGET) {
+      if (++work > LIVE_CHECK_BUDGET ||
+          nodes.size() - nodes_before > LIVE_NODE_BUDGET) {
         gave_up = true;
         break;
       }
@@ -922,6 +995,7 @@ class LazyExprEngine {
       stack.push_back({next, 0});
     }
     live_work += work;
+    live_nodes += nodes.size() - nodes_before;
 
     if (found) {
       for (Frame const& f : stack) nodes[f.node].live = 1;
@@ -938,7 +1012,8 @@ class LazyExprEngine {
   }
 
   //
-  // Parser: mirrors expr-parse.cpp exactly, building terms instead of FSTs.
+  // Parser: mirrors expr-parse.cpp, building terms instead of FSTs, plus
+  // pattern words (=...=) and the Qat-style operators in ParseFactor.
   //
 
   bool in_block = false;  // inside =...=, where letters are variables
@@ -967,18 +1042,108 @@ class LazyExprEngine {
     return p;
   }
 
+  // A sequence of pieces, optionally with (as in Qat) prefix operators,
+  // which apply to the rest of the sequence:
+  //   !p    anything p doesn't match
+  //   ~p    p backwards
+  //   `p    p with exactly one letter wrong (a misprint), ?`p at most one
+  //   7:p   p with 7 letters (spaces aren't counted); also 7-:, -7:, 5-7:
+  // and an optional anagram part after a slash:
+  //   /abc  an anagram of abc (as <abc>)
+  //   p/abc p, using only the letters (parts) of abc, each at most once
   const char* ParseFactor(const char* p, Id* out, bool quoted) {
-    *out = EPS;
+    struct Prefix { char op; int min, max; };
+    std::vector<Prefix> prefixes;
+    for (;;) {
+      int min, max;
+      const char* n;
+      if (*p == '!' || *p == '~' || *p == '`') {
+        prefixes.push_back({*p++, 0, 0});
+      } else if (p[0] == '?' && p[1] == '`') {
+        prefixes.push_back({'?', 0, 0});
+        p += 2;
+      } else if ((n = ParseLength(p, &min, &max)) != NULL) {
+        prefixes.push_back({':', min, max});
+        p = n;
+      } else {
+        break;
+      }
+    }
+
     std::vector<Id> pieces;
+    ParsePieces(&p, &pieces, quoted);
+    *out = EPS;
+    for (size_t i = pieces.size(); i > 0; --i) *out = Cat(pieces[i - 1], *out);
+
+    if (*p == '/') {
+      // (The letters to use ignore spaces, as if unquoted, since the
+      // pattern before the slash says where the spaces go.)
+      ++p;
+      std::vector<Id> parts;
+      ParsePieces(&p, &parts, quoted && pieces.empty());
+      if (parts.empty() || parts.size() > 0xFFFF) return NULL;
+      if (pieces.empty()) {
+        *out = NewPerm(parts);
+      } else {
+        for (Id& part : parts) part = Or(EPS, part);
+        *out = And(*out, Cat(space_star, NewPerm(parts)));
+      }
+    }
+
+    for (size_t i = prefixes.size(); i > 0; --i) {
+      Prefix const& pre = prefixes[i - 1];
+      if (pre.op != '~' && pre.op != ':' && nodes[*out].has_var)
+        return NULL;  // can't negate or misprint pattern words
+      switch (pre.op) {
+        case '!': *out = Not(*out); break;
+        case '~': *out = Reverse(*out); break;
+        case '`': *out = And(Ham(*out), Not(*out)); break;
+        case '?': *out = Or(*out, Ham(*out)); break;
+        case ':': *out = And(*out, Letters(pre.min, pre.max)); break;
+      }
+    }
+    return p;
+  }
+
+  void ParsePieces(const char** p, std::vector<Id>* pieces, bool quoted) {
     for (;;) {
       Id piece = EMPTY;
-      const char* n = ParsePiece(p, &piece, quoted);
-      if (n == NULL) break;
-      pieces.push_back(piece);
-      p = n;
+      const char* n = ParsePiece(*p, &piece, quoted);
+      if (n == NULL) return;
+      pieces->push_back(piece);
+      *p = n;
     }
-    for (size_t i = pieces.size(); i > 0; --i) *out = Cat(pieces[i - 1], *out);
-    return p;
+  }
+
+  // A length prefix: "7:", "7-:", "-7:" or "5-7:" (nothing else has a colon).
+  static const char* ParseLength(const char* p, int* min, int* max) {
+    const char* q = p;
+    while (*q >= '0' && *q <= '9') ++q;
+    const bool has_min = (q > p);
+    *min = has_min ? atoi(p) : 0;
+    *max = *min;
+    if (*q == '-') {
+      const char* r = ++q;
+      while (*q >= '0' && *q <= '9') ++q;
+      *max = (q > r) ? atoi(r) : INT_MAX;
+      if (!has_min && q == r) return NULL;
+    } else if (!has_min) {
+      return NULL;
+    }
+    if (*q != ':' || *max < *min || (*max > 255 && *max < INT_MAX)) return NULL;
+    return q + 1;
+  }
+
+  // Any string with min to max letters or digits (and any spaces).
+  Id Letters(int min, int max) {
+    Id one = Cat(space_star, Set(NONSPACE)), tail = EPS;
+    if (max == INT_MAX) {
+      tail = Star(one);
+    } else {
+      for (int i = min; i < max; ++i) tail = Or(EPS, Cat(one, tail));
+    }
+    for (int i = 0; i < min; ++i) tail = Cat(one, tail);
+    return Cat(tail, space_star);
   }
 
   const char* ParsePiece(const char* p, Id* out, bool quoted) {
@@ -1231,7 +1396,8 @@ int LazyExprFilter::quick_transition(State from, char ch) const {
 }
 
 long long LazyExprFilter::LivenessGiveups() const {
-  return engine->live_giveups + (engine->live_work >= LIVE_TOTAL_BUDGET);
+  return engine->live_giveups + (engine->live_work >= LIVE_TOTAL_BUDGET ||
+                                 engine->live_nodes >= LIVE_TOTAL_NODES);
 }
 
 void LazyExprFilter::PrintStats(FILE* fp) const {

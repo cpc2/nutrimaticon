@@ -23,6 +23,7 @@
   <li><a href="#syntax_amp">&amp; (Intersection)</a>
   <li><a href="#syntax_anagram">&lt;Anagrams&gt;</a>
   <li><a href="#syntax_pattern">=Pattern Words=</a>
+  <li><a href="#syntax_qat">Misprints, Not, Reversal, Lengths</a>
   </ul>
 <li><a href="#examples">Examples from MSPH 12(3)</a>
   <ul>
@@ -220,6 +221,48 @@ square brackets can't contain pattern letters.</p>
 
 <p>As elsewhere, without quotation marks spaces can go anywhere, so use
 <tt>"=...="</tt> for single words.</p>
+
+<h4><a name="syntax_qat">Misprints, Not, Reversal, Lengths (Qat style)</a></h4>
+
+<p>These borrow their syntax from
+<a href="https://www.quinapalus.com/qat.html">Qat</a>. The prefixes go at the
+start of a sequence (the whole query, or just after <tt>(</tt>,
+<tt>&amp;</tt> or <tt>|</tt>) and apply up to the next <tt>&amp;</tt>,
+<tt>|</tt> or <tt>)</tt>:</p>
+
+<dl>
+<dd><tt><b>`</b><em>p</em></tt> (backquote) - a misprint: <em>p</em> with
+exactly one letter wrong, so
+<tt><a href="/?q=%22%60bonge%22">"`bonge"</a></tt> finds "binge" and "bodge"
+(but not "bonge").
+<dd><tt><b>?`</b><em>p</em></tt> - at most one letter wrong, for when a
+crossing letter might be mistaken:
+<tt><a href="/?q=%22%3F%60str_g_ly%22">"?`str_g_ly"</a></tt>.
+<dd><tt><b>!</b><em>p</em></tt> - anything <em>p</em> doesn't match:
+<tt><a href="/?q=%22q_*%22%26!%22q_*u_*%22">"q_*"&amp;!"q_*u_*"</a></tt>
+finds words starting with q that have no u.
+<dd><tt><b>~</b><em>p</em></tt> - <em>p</em> backwards:
+<tt><a href="/?q=~%22stressed%22">~"stressed"</a></tt> finds "desserts".
+<dd><tt><b>7:</b><em>p</em></tt>, <tt><b>7-:</b></tt>, <tt><b>-7:</b></tt>,
+<tt><b>5-7:</b></tt> - exactly, at least, at most, or between that many
+letters (spaces aren't counted):
+<tt><a href="/?q=7-9%3A%22x_*a%22">7-9:"x_*a"</a></tt>.
+<dd><tt><b>/</b><em>letters</em></tt> - an anagram, the same as
+<tt>&lt;<em>letters</em>&gt;</tt>:
+<tt><a href="/?q=%22%2Ftriangle%22">"/triangle"</a></tt>.
+<dd><em>p</em><tt><b>/</b><em>letters</em></tt> - <em>p</em>, made only from
+those letters (each used at most once, not necessarily all):
+<tt><a href="/?q=7-%3A%22_*%22%2Frpoyesdif">7-:"_*"/rpoyesdif</a></tt> finds
+"periods" and "perfidy", and
+<tt><a href="/?q=10%3A%22q_*s%22%2Fsquarepeginaroundhole">10:"q_*s"/squarepeginaroundhole</a></tt>
+finds 10-letter words from q to s in "square peg in a round hole".
+</dl>
+
+<p>Prefixes can be combined (<tt>!~</tt>, <tt>`7:</tt>, and so on).
+Pattern words (<tt>=...=</tt>) can be reversed or length-limited but not
+negated or misprinted. A misprint of a very loose pattern (such as an
+anagram of wildcards) has to consider every letter in every position, so it
+can run out of time or memory; misprints of mostly-known words are fast.</p>
 
 <h2><a name="examples">Examples from MSPH 12(3)</a></h2>
 

@@ -69,7 +69,8 @@ or you don't like mise...)
 `build/test-expr` runs end-to-end pattern tests. `build/fuzz-expr [iterations]`
 cross-checks the lazy pattern engine used by `find-expr` against the original
 OpenFST-based engine (kept only for this purpose; OpenFST is otherwise
-optional) on random expressions, and checks anagrams and `=pattern words=`
+optional) on random expressions, and checks anagrams, `=pattern words=` and the
+Qat-style operators (`!`, `~`, misprints, lengths, `/letters`)
 against brute force.
 
 `source/eval-ranking.py` measures result ranking: given a list of known

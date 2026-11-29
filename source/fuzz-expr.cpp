@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <random>
 #include <string>
@@ -347,6 +348,113 @@ static int CheckVars(std::vector<std::string> const& strings) {
   return CheckReverse(expr, strings);
 }
 
+// The Qat-style operators, against brute force built on the plain pattern:
+// !p, ~p, `p, ?`p, length prefixes and p/letters must accept exactly what
+// their definitions say, and must never prune a prefix that a string here
+// extends into a match.
+static int Letters(std::string const& s) {
+  return std::count_if(s.begin(), s.end(), [](char c) { return c != ' '; });
+}
+
+static int CheckOperators(std::vector<std::string> const& strings) {
+  const std::string inner = GenExpr(2, false, true);
+  // (Misprints follow every one-letter variation of a match, which is
+  // exponential for nested anagrams of repeated parts, so they get simpler
+  // patterns.)
+  const std::string simple = GenExpr(1, false, true);
+  LazyExprFilter plain, plain_simple;
+  const char* p = plain.Parse(inner.c_str(), false);
+  if (p == NULL || *p != '\0') return 0;
+  p = plain_simple.Parse(simple.c_str(), false);
+  if (p == NULL || *p != '\0') return 0;
+  auto in_plain = [&](std::string const& s) {
+    return Accepts(plain, plain.start(), s);
+  };
+  auto in_simple = [&](std::string const& s) {
+    return Accepts(plain_simple, plain_simple.start(), s);
+  };
+  // (Substitutions use every index character, not just a, b and c.)
+  static const std::string kChars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  auto one_off = [&](std::string const& s) {
+    std::string t = s;
+    for (size_t i = 0; i < s.size(); ++i) {
+      if (s[i] == ' ') continue;
+      for (char c : kChars) {
+        if (c == s[i]) continue;
+        t[i] = c;
+        if (in_simple(t)) return true;
+      }
+      t[i] = s[i];
+    }
+    return false;
+  };
+  const int lo = Rand(3), hi = lo + Rand(3);
+  const std::string pool = std::string("abcab").substr(0, 1 + Rand(5));
+
+  struct Case {
+    std::string expr;
+    std::function<bool(std::string const&)> want;
+  };
+  std::vector<Case> cases = {
+      {"!(" + inner + ")", [&](std::string const& s) { return !in_plain(s); }},
+      {"~(" + inner + ")",
+       [&](std::string const& s) { return in_plain(std::string(s.rbegin(), s.rend())); }},
+      {"`(" + simple + ")",
+       [&](std::string const& s) { return !in_simple(s) && one_off(s); }},
+      {"?`(" + simple + ")",
+       [&](std::string const& s) { return in_simple(s) || one_off(s); }},
+      {std::to_string(lo) + "-" + std::to_string(hi) + ":(" + inner + ")",
+       [&](std::string const& s) {
+         return in_plain(s) && Letters(s) >= lo && Letters(s) <= hi;
+       }},
+      {"(" + inner + ")/" + pool,
+       [&](std::string const& s) {
+         if (!in_plain(s)) return false;
+         std::string left = pool;
+         for (char c : s) {
+           if (c == ' ') continue;
+           size_t at = left.find(c);
+           if (at == std::string::npos) return false;
+           left.erase(at, 1);
+         }
+         return true;
+       }},
+  };
+
+  for (Case const& c : cases) {
+    if (getenv("FUZZ_VERBOSE") != NULL) {
+      fprintf(stderr, "  %s\n", c.expr.c_str());
+      fflush(stderr);
+    }
+    LazyExprFilter f;
+    const char* q = f.Parse(c.expr.c_str(), false);
+    if (q == NULL || *q != '\0') {
+      printf("OPERATOR PARSE FAIL [%s]\n", c.expr.c_str());
+      return 1;
+    }
+    std::vector<char> want(strings.size());
+    for (size_t k = 0; k < strings.size(); ++k) want[k] = c.want(strings[k]);
+    for (size_t k = 0; k < strings.size(); ++k) {
+      std::string const& s = strings[k];
+      if (Accepts(f, f.start(), s) != bool(want[k])) {
+        printf("OPERATOR WRONG [%s] on \"%s\": want accept=%d\n",
+               c.expr.c_str(), s.c_str(), want[k]);
+        return 1;
+      }
+      if (Viable(f, f.start(), s)) continue;
+      for (size_t j = 0; j < strings.size(); ++j) {
+        if (want[j] && strings[j].compare(0, s.size(), s) == 0) {
+          printf("OPERATOR PRUNED [%s]: \"%s\" though \"%s\" matches\n",
+                 c.expr.c_str(), s.c_str(), strings[j].c_str());
+          return 1;
+        }
+      }
+    }
+    if (CheckReverse(c.expr, strings)) return 1;
+  }
+  return 0;
+}
+
 int main(int argc, char* argv[]) {
   int iterations = argc > 1 ? atoi(argv[1]) : 2000;
   rng.seed(argc > 2 ? atoi(argv[2]) : 1);
@@ -390,6 +498,7 @@ int main(int argc, char* argv[]) {
     failures += CheckReverse(expr, strings);
     failures += CheckReverse(GenExpr(3, false, true), strings);
     failures += CheckVars(var_strings);
+    failures += CheckOperators(var_strings);
   }
 
   printf("%s: %d iterations, %d failures, %d skipped (legacy too slow)\n",

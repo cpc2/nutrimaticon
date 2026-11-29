@@ -128,6 +128,15 @@ static void TestMinLetters(const char* expr, int want) {
   }
 }
 
+static void TestParseFails(const char* expr) {
+  LazyExprFilter filter;
+  const char *p = filter.Parse(expr, false);
+  if (p != NULL && *p == '\0') {
+    fprintf(stderr, "FAIL: [%s] parsed (expected an error)\n", expr);
+    exit(1);
+  }
+}
+
 static void TestNormalize(const char* in, const char* want) {
   std::string got = NormalizeText(in, strlen(in));
   if (got != want) {
@@ -277,7 +286,82 @@ int main(int argc, char *argv[]) {
       "eau ",
       "eae ");
 
+  // Qat-style operators. Misprints: exactly one letter wrong, or at most one.
+  TestIndex(
+      "`bonge ",
+      "binge ",
+      "bonge ");
+
+  TestIndex(
+      "?`bonge ",
+      "bodge ",
+      "badge ");  // two letters wrong
+
+  TestIndex(  // with a wildcard; the misprint applies up to the &
+      "`str_ng&_{6} ",
+      "spring ",
+      "string ");
+
+  TestIndex(  // not
+      "!_*s&_{4} ",
+      "cart ",
+      "cars ");
+
+  TestIndex(  // not, quoted: no word breaks allowed inside
+      "\"!_*s\"&_{4} ",
+      "cart ",
+      "cars ");
+
+  TestIndex(  // reversed
+      "~stop ",
+      "pots ",
+      "stop ");
+
+  TestIndex(  // reversed, with a pattern word
+      "~\"=abcd=\"&p_* ",
+      "pots ",
+      "poop ");
+
+  TestIndex(  // length
+      "5:p_*a ",
+      "pizza ",
+      "papaya ");
+
+  TestIndex(  // length: at most
+      "-4:_*s ",
+      "cats ",
+      "horses ");
+
+  TestIndex(
+      "4:\"_* _*\" ",
+      "ab cd ",
+      "abc de ");
+
+  TestIndex(  // slash: anagram
+      "/triangle ",
+      "integral ",
+      "triangles ");
+
+  TestIndex(  // slash: made from these letters
+      "_*/rpoyesdif&_{7} ",
+      "periods ",
+      "parodies ");
+
+  TestIndex(  // made from these letters, with a fixed start
+      "7-:p_*/rpoyesdif ",
+      "perfidy ",
+      "pride ");
+
+  TestParseFails("!=ab=");     // pattern words can't be negated
+  TestParseFails("`=ab=");     // or misprinted
+  TestParseFails("5-3:abc");   // empty length range
+  TestParseFails("abc/");      // nothing after the slash
+  TestParseFails("ab`c");      // prefixes only at the start
+
   // Lookahead: the fewest letters in a match.
+  TestMinLetters("7:_*", 7);
+  TestMinLetters("!abc", 0);
+  TestMinLetters("`abc", 3);
   TestMinLetters("\"a_b\"", 3);
   TestMinLetters("a b c", 3);
   TestMinLetters("<abc>", 3);
