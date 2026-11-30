@@ -671,12 +671,16 @@ def info(text, query=""):
       if len(f) >= 4:
         entries.append({"word": f[1], "pos": f[2], "gloss": f[3]})
     # What the span is as an entry of `first`, to link to: the item in that
-    # list, or else (for lists of words) its dictionary entry.
+    # list, or else (for lists of words) its dictionary entry, the one
+    # spelled like it and of that part of speech if there is one ("red" the
+    # adjective for @adj, rather than "RED" the acronym).
     link = {}
     if found and rank(found[0]) == 0:
       link = {"qid": found[0][1]}
     elif first and entries:
-      link = {"word": entries[0]["word"]}
+      words = [f for f in wt.lines(span, 40) if len(f) >= 4]
+      words.sort(key=lambda f: (f[2] not in first, f[1] != span))
+      link = {"word": words[0][1]}
     return items, entries, link
 
   out, covered, links = [], set(), {}
