@@ -407,7 +407,7 @@ numbers and spaces.  More common results are returned first.</p>
 # "url" field is for bots, which fill in every field.
 SUGGEST_FORM = """<h3>Suggestions</h3>
 <form id="suggest" action="/suggest" method="post">
-<p>A list we should have, a feature you'd like, something that's wrong?<br>
+<p>Suggest missing lists, new improvements or report a bug.<br>
 <textarea name="text" rows="3" maxlength="2000" required></textarea><br>
 <input type="text" name="contact" size="30" maxlength="200"
  placeholder="your name or email (optional)">
