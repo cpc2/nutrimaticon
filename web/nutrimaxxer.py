@@ -291,7 +291,15 @@ document.addEventListener("DOMContentLoaded", function () {
           p.appendChild(document.createTextNode(i ? "or " : "made of "));
           way.forEach(function (part, j) {
             if (j) p.appendChild(document.createTextNode(" + "));
-            var b = document.createElement("b"); b.textContent = part.entry;
+            var b = document.createElement("b");
+            if (part.qid || part.word) {
+              var a = document.createElement("a"); a.target = "_blank";
+              a.href = part.qid ? "https://www.wikidata.org/wiki/" + part.qid
+                  : "https://en.wiktionary.org/wiki/" + encodeURIComponent(part.word.replace(/ /g, "_"));
+              a.textContent = part.entry; b.appendChild(a);
+            } else {
+              b.textContent = part.entry;
+            }
             var s = document.createElement("small"); s.textContent = " " + part.list;
             p.appendChild(b); p.appendChild(s);
           });
@@ -662,25 +670,33 @@ def info(text, query=""):
     for f in (wt.lines(span, 4) if wt else []):
       if len(f) >= 4:
         entries.append({"word": f[1], "pos": f[2], "gloss": f[3]})
-    return items, entries
+    # What the span is as an entry of `first`, to link to: the item in that
+    # list, or else (for lists of words) its dictionary entry.
+    link = {}
+    if found and rank(found[0]) == 0:
+      link = {"qid": found[0][1]}
+    elif first and entries:
+      link = {"word": entries[0]["word"]}
+    return items, entries, link
 
-  out, covered = [], set()
+  out, covered, links = [], set(), {}
   for way in ways:
     for part in way:
-      if (part["entry"], part["list"]) in covered:
-        continue
-      covered.add((part["entry"], part["list"]))
-      items, entries = look_up(part["entry"], {category(part["list"])})
-      if items or entries:
-        out.append({"span": part["entry"], "list": part["list"],
-                    "wikidata": items, "wiktionary": entries})
+      key = (part["entry"], part["list"])
+      if key not in covered:
+        covered.add(key)
+        items, entries, links[key] = look_up(part["entry"], {category(part["list"])})
+        if items or entries:
+          out.append({"span": part["entry"], "list": part["list"],
+                      "wikidata": items, "wiktionary": entries})
+      part.update(links[key])
   words = text.split()[:12]
   for size in range(len(words), 0, -1):
     for i in range(len(words) - size + 1):
       span = " ".join(words[i:i + size])
       if span in covered or any(span == p["entry"] for w in ways for p in w):
         continue
-      items, entries = look_up(span, set())
+      items, entries, _ = look_up(span, set())
       if items or entries:
         covered.add(span)
         out.append({"span": span, "wikidata": items, "wiktionary": entries})
