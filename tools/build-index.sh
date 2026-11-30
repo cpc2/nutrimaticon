@@ -30,6 +30,9 @@
 #                    on a hard drive (especially an SMR one), merging hundreds
 #                    of pieces straight from it is seek-bound and very slow;
 #                    with STAGE set, each batch is copied there and merged.
+#   MERGE_JOBS=1     batches merged at once. Each maps its ~12 GB of pieces,
+#                    so more only helps with the memory to keep them cached
+#                    and a fast disk (with STAGE, ~15 GB there for each).
 #
 # Space needed in WORK, as of late 2026: ~25 GB of Wikipedia dumps, ~160 GB
 # of Wikidata dump, ~1.5 GB of Wiktionary dump, ~25 GB of text, ~105 GB of
@@ -53,6 +56,7 @@ ENWIKI=${ENWIKI:-latest}
 WIKIDATA=${WIKIDATA:-latest}
 WIKTIONARY=${WIKTIONARY:-latest}
 STAGE=${STAGE:-}
+MERGE_JOBS=${MERGE_JOBS:-1}
 
 for t in make-index make-phrase-index merge-indexes remove-markup extract-wikidata; do
   [ -x "$BIN/$t" ] || { echo "error: $BIN/$t not found (build first)" >&2; exit 1; }
@@ -288,6 +292,38 @@ step_names() {
   log "names: done"
 }
 
+merge_batch() {  # direction digit: the pieces whose number ends in the digit
+  local d=$1 x=$2
+  local out=$WORK/merged/$d/m.$x.index
+  [ -e "$out.done" ] && return 0
+  local inputs=("$WORK/pieces/$d/"p*$x.index)
+  [ -e "${inputs[0]}" ] || return 0
+  log "merge: $d batch $x (${#inputs[@]} pieces)"
+  rm -f "$out"
+  if [ -n "$STAGE" ]; then
+    local s=$STAGE/nutrimatic-merge-$d-$x
+    rm -rf "$s" && mkdir -p "$s" && cp "${inputs[@]}" "$s/" || die "can't stage in $STAGE"
+    (cd "$s" && "$BIN/merge-indexes" 2 p*.index m.index) || die "merge failed"
+    cp "$s/m.index" "$out" && rm -rf "$s" || die "can't copy the merged batch back"
+  else
+    "$BIN/merge-indexes" 2 "${inputs[@]}" "$out" || die "merge failed"
+  fi
+  touch "$out.done"
+}
+
+merge_final() {  # direction: its batches and the names -> the final index
+  local d=$1 out=$WORK/final/wiki.index wd=wd wikt=wikt
+  [ $d = rev ] && out=$WORK/final/wiki.rev.index wd=rwd wikt=rwikt
+  [ -e "$out.done" ] && return 0
+  log "merge: final $d index"
+  rm -f "$out"
+  "$BIN/merge-indexes" 5 "$WORK/merged/$d/"m.?.index \
+    "$WORK/names/"$wd.*.index "$WORK/names/"$wikt.*.index "$out" || die "merge failed"
+  touch "$out.done"
+}
+export -f merge_batch merge_final
+export STAGE
+
 step_merge() {
   ulimit -n "$(ulimit -Hn)"
   local d x
@@ -295,37 +331,14 @@ step_merge() {
     mkdir -p "$WORK/merged/$d"
     ls "$WORK/pieces/$d/" 2>/dev/null | grep -q '\.index$' ||
       die "no index pieces in $WORK/pieces/$d (run the text step)"
-    # Ten batches, by the last digit of the piece number.
-    for x in 0 1 2 3 4 5 6 7 8 9; do
-      local out=$WORK/merged/$d/m.$x.index
-      [ -e "$out.done" ] && continue
-      local inputs=("$WORK/pieces/$d/"p*$x.index)
-      [ -e "${inputs[0]}" ] || continue
-      log "merge: $d batch $x (${#inputs[@]} pieces)"
-      rm -f "$out"
-      if [ -n "$STAGE" ]; then
-        local s=$STAGE/nutrimatic-merge
-        rm -rf "$s" && mkdir -p "$s" && cp "${inputs[@]}" "$s/" || die "can't stage in $STAGE"
-        (cd "$s" && "$BIN/merge-indexes" 2 p*.index m.index) || die "merge failed"
-        cp "$s/m.index" "$out" && rm -rf "$s" || die "can't copy the merged batch back"
-      else
-        "$BIN/merge-indexes" 2 "${inputs[@]}" "$out" || die "merge failed"
-      fi
-      touch "$out.done"
-    done
   done
+  # Ten batches each, by the last digit of the piece number.
+  for d in fwd rev; do for x in 0 1 2 3 4 5 6 7 8 9; do echo $d $x; done; done |
+    xargs -P "$MERGE_JOBS" -L 1 bash -c 'merge_batch "$@"' _ || die "merge step failed"
   [ -e "$WORK/names/phrases.done" ] || die "run the names step first"
   mkdir -p "$WORK/final"
-  for d in fwd rev; do
-    local out=$WORK/final/wiki.index wd=wd wikt=wikt
-    [ $d = rev ] && out=$WORK/final/wiki.rev.index wd=rwd wikt=rwikt
-    [ -e "$out.done" ] && continue
-    log "merge: final $d index"
-    rm -f "$out"
-    "$BIN/merge-indexes" 5 "$WORK/merged/$d/"m.?.index \
-      "$WORK/names/"$wd.*.index "$WORK/names/"$wikt.*.index "$out" || die "merge failed"
-    touch "$out.done"
-  done
+  printf '%s\n' fwd rev |
+    xargs -P "$MERGE_JOBS" -L 1 bash -c 'merge_final "$@"' _ || die "merge step failed"
   log "merge: done"
   ls -l "$WORK/final/"*.index
 }

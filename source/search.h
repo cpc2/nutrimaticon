@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include <deque>
 #include <memory>
 #include <string>
@@ -19,6 +21,13 @@ struct SearchFilter {
     return has_transition(from, ch, &to) ? 1 : 0;
   }
 
+  // The characters that might have a transition from a state (any superset
+  // of them), so that an expanded node's other children can be skipped
+  // without being decoded.
+  virtual IndexReader::CharSet next_chars(State from) const {
+    return IndexReader::CharSet{{~uint64_t(0), ~uint64_t(0)}};
+  }
+
   virtual ~SearchFilter() { }
 };
 
@@ -29,7 +38,8 @@ struct SearchFilter {
 // queue, children are sorted by frequency and stored once in an append-only
 // arena; only the best child is queued, and popping a child queues its next
 // sibling. Nodes are popped in the same order as with a "push everything"
-// queue (a sibling can never outrank the one ahead of it), but the queue
+// queue (a sibling's priority is never above that of the one ahead of it;
+// which of two equal entries comes first can differ), but the queue
 // stays proportional to the number of steps rather than steps * fan-out,
 // which saves most of the memory and heap-maintenance time.
 class SearchDriver {
@@ -72,7 +82,7 @@ class SearchDriver {
   void finish() { finishing = true; }
 
   // Diagnostics
-  size_t queue_size() const { return heap.size(); }
+  size_t queue_size() const { return heap.size() + have_pending; }
   size_t arena_size() const { return arena_used; }
 
  private:
@@ -110,8 +120,15 @@ class SearchDriver {
   uint64_t add_kid(int64_t count, IndexReader::Node node, char ch,
                    uint64_t flags);
 
+  // Queue order: by priority, and among equals the newest child first (so
+  // the search follows a phrase to its end before trying others as good).
+  static bool before(Entry const& a, Entry const& b) {
+    return a.priority < b.priority ||
+           (a.priority == b.priority && a.kid < b.kid);
+  }
   void push(Entry const&);
   void pop();
+  void sink(Entry const&);
 
   // Looks up the index node for a word sequence (ending in a space).
   struct Context { IndexReader::Node node; int64_t count; };
@@ -119,7 +136,12 @@ class SearchDriver {
   void push_splices(Entry const& from, IndexReader::Node node, int64_t count,
                     SearchFilter::State state);
 
-  std::vector<Entry> heap;  // 4-ary max-heap on priority
+  std::vector<Entry> heap;  // 4-ary max-heap, ordered by before()
+  // A child that outranked the whole queue when its parent was expanded (as
+  // the only child of a node always does): kept out of the queue, since
+  // it's almost always the next entry wanted.
+  Entry pending;
+  bool have_pending = false;
   std::vector<std::unique_ptr<Kid[]>> chunks;
   uint64_t arena_used;
 
@@ -138,7 +160,14 @@ class SearchDriver {
     return lookahead[std::min<size_t>(letters, lookahead.size() - 1)];
   }
   std::vector<double> lookahead;  // by letters matched; empty if off
-  std::vector<std::pair<double, const char*>> held;  // results, a heap
+  typedef std::pair<double, const char*> Held;
+  std::vector<Held> held;  // results, a heap ordered by held_before()
+  // (Equal scores in alphabetical order, rather than by where the text is
+  // in memory.)
+  static bool held_before(Held const& a, Held const& b) {
+    return a.first < b.first ||
+           (a.first == b.first && strcmp(a.second, b.second) > 0);
+  }
   bool finishing = false;
   std::vector<IndexReader::Choice> lookup;
 };

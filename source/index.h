@@ -68,14 +68,32 @@ class IndexReader {
   int64_t count() const { return total; }
 
   struct Choice { char ch; int64_t count; Node next; };
-  int children(Node parent, int64_t count,
-               char min, char max,
-               std::vector<Choice>* out) const;
+  int64_t children(Node parent, int64_t count,
+                   char min, char max,
+                   std::vector<Choice>* out) const;
+
+  // The same, for the children whose characters are in a set.
+  struct CharSet {
+    uint64_t bits[2];  // a bit per (7-bit) character code
+    bool has(unsigned char c) const {
+      return c < 128 && ((bits[c >> 6] >> (c & 63)) & 1);
+    }
+  };
+  int64_t children(Node parent, int64_t count, CharSet const& chars,
+                   std::vector<Choice>* out) const;
+
+  // Starts loading a node that children() will be asked about soon.
+  void prefetch(Node node) const {
+    if (node != (Node) -1) __builtin_prefetch(data + node - 1);
+  }
 
  private:
   const unsigned char* data;
   ssize_t length;
   int64_t total;
+  template <class Keep>
+  int64_t scan(off_t n, int64_t count, Keep keep,
+               std::vector<Choice>* out) const;
   void fail(off_t n, const char* message) const;
 };
 

@@ -36,8 +36,19 @@ IndexReader::~IndexReader() {
   munmap((void*) data, length);
 }
 
-int IndexReader::children(off_t n, int64_t count,
-                          char min, char max,
+int64_t IndexReader::children(off_t n, int64_t count,
+                              char min, char max,
+                              std::vector<Choice>* out) const {
+  return scan(n, count, [=](char ch) { return ch >= min && ch <= max; }, out);
+}
+
+int64_t IndexReader::children(off_t n, int64_t count, CharSet const& chars,
+                              std::vector<Choice>* out) const {
+  return scan(n, count, [&](char ch) { return chars.has(ch); }, out);
+}
+
+template <class Keep>
+int64_t IndexReader::scan(off_t n, int64_t count, Keep keep,
                           std::vector<Choice>* out) const {
   if (n == (off_t) -1) return count;
 
@@ -48,7 +59,7 @@ int IndexReader::children(off_t n, int64_t count,
 
   if (num >= 0x20 && num < 0x80) {
     if (n < 1) fail(n, "need immediate next");
-    if (num >= min && num <= max) {
+    if (keep(num)) {
       choice.ch = num;
       choice.count = count;
       choice.next = n;
@@ -72,7 +83,7 @@ int IndexReader::children(off_t n, int64_t count,
   off_t start = n - num * size;
   for (off_t p = start; p < n; p += size) {
     choice.ch = data[p];
-    if (choice.ch < min || choice.ch > max) continue;  // TODO: binary search
+    if (!keep(choice.ch)) continue;  // TODO: binary search
 
     if (count_size == 1) {
       choice.count = data[p + 1];

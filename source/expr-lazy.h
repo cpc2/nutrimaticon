@@ -53,6 +53,7 @@ class LazyExprFilter: public SearchFilter {
   bool is_accepting(State state) const override;
   bool has_transition(State from, char ch, State* to) const override;
   int quick_transition(State from, char ch) const override;
+  IndexReader::CharSet next_chars(State from) const override;
 
   void PrintStats(FILE*) const;
 

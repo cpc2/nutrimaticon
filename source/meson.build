@@ -8,6 +8,8 @@ project(
     'default_library=static',
     'warning_level=3',
     'werror=true',
+    # (Meson otherwise leaves assert() on in release builds.)
+    'b_ndebug=if-release',
   ],
 )
 

@@ -57,7 +57,7 @@ void SearchDriver::push(Entry const& e) {
   heap.push_back(e);
   while (i > 0) {
     size_t parent = (i - 1) / 4;
-    if (!(heap[parent].priority < e.priority)) break;
+    if (!before(heap[parent], e)) break;
     heap[i] = heap[parent];
     i = parent;
   }
@@ -67,9 +67,12 @@ void SearchDriver::push(Entry const& e) {
 void SearchDriver::pop() {
   const Entry last = heap.back();
   heap.pop_back();
-  const size_t n = heap.size();
-  if (n == 0) return;
+  if (!heap.empty()) sink(last);
+}
 
+// Replaces the top entry.
+void SearchDriver::sink(Entry const& last) {
+  const size_t n = heap.size();
   size_t i = 0;
   for (;;) {
     size_t first = 4 * i + 1;
@@ -77,8 +80,8 @@ void SearchDriver::pop() {
     size_t best = first;
     size_t end = min(first + 4, n);
     for (size_t c = first + 1; c < end; ++c)
-      if (heap[best].priority < heap[c].priority) best = c;
-    if (!(last.priority < heap[best].priority)) break;
+      if (before(heap[best], heap[c])) best = c;
+    if (!before(last, heap[best])) break;
     heap[i] = heap[best];
     i = best;
   }
@@ -90,10 +93,15 @@ bool SearchDriver::step() {
   Kid me;
   char ch;
   SearchFilter::State state;
+  IndexReader::Node node;
   for (;;) {
-    if (finishing || heap.empty()) {
+    if (have_pending && !heap.empty() && before(pending, heap[0])) {
+      push(pending);  // (something queued since then outranks it)
+      have_pending = false;
+    }
+    if (finishing || (heap.empty() && !have_pending)) {
       if (!held.empty()) {
-        std::pop_heap(held.begin(), held.end());
+        std::pop_heap(held.begin(), held.end(), held_before);
         score = held.back().first;
         text = held.back().second;
         held.pop_back();
@@ -104,20 +112,28 @@ bool SearchDriver::step() {
       return true;
     }
 
-    next = heap[0];
-    pop();
+    const bool queued = !have_pending;
+    next = queued ? heap[0] : pending;
+    have_pending = false;
     me = kid(next.kid);
     ch = (char) ((me.bits >> 48) & 0xFF);
+    node = ((me.bits & NODE_MASK) == NODE_MASK)
+               ? (IndexReader::Node) -1 : (me.bits & NODE_MASK);
+    reader->prefetch(node);  // (loads while the queue is updated)
 
-    // Queue the next-best sibling (which is never better than this one).
+    // Queue the next-best sibling (which is never better than this one),
+    // in place of this entry if it was in the queue.
     if (!(me.bits & FLAG_LAST)) {
       Entry sib = next;
       sib.kid = next.kid + 1;
       const Kid& k = kid(sib.kid);
       sib.priority = sib.scale * k.count *
                      ahead(sib.letters, (char) ((k.bits >> 48) & 0xFF));
-      push(sib);
+      if (queued) sink(sib); else push(sib);
+    } else if (queued) {
+      pop();
     }
+    if (!heap.empty()) __builtin_prefetch(&kid(heap[0].kid));
 
     state = next.state;
     if (me.bits & FLAG_KEEP_STATE) break;
@@ -127,13 +143,10 @@ bool SearchDriver::step() {
 
   const int64_t count = me.count;
   const int letters = next.letters + (ch != ' ' && ch != '\0');
-  const uint64_t node_bits = me.bits & NODE_MASK;
-  const IndexReader::Node node =
-      (node_bits == NODE_MASK) ? (IndexReader::Node) -1 : node_bits;
 
   // Expand this node: keep the children the filter (might) accept, best first.
   tmp.clear();
-  reader->children(node, count, CHAR_MIN, CHAR_MAX, &tmp);
+  reader->children(node, count, filter->next_chars(state), &tmp);
   size_t valid = 0;
   for (size_t i = 0; i < tmp.size(); ++i) {
     assert(tmp[i].count > 0);
@@ -183,7 +196,12 @@ bool SearchDriver::step() {
     child.crumb = crumb;
     child.state = state;
     child.letters = letters;
-    push(child);
+    if (heap.empty() || !before(child, heap[0])) {
+      pending = child;
+      have_pending = true;
+    } else {
+      push(child);
+    }
   }
 
   if (filter->is_accepting(state) && next.crumb != -1) {
@@ -201,7 +219,7 @@ bool SearchDriver::step() {
       const double found = next.scale * count;  // (without the lookahead)
       if (!lookahead.empty()) {
         held.emplace_back(found, ib.first->c_str());
-        std::push_heap(held.begin(), held.end());
+        std::push_heap(held.begin(), held.end(), held_before);
         return false;
       }
       text = ib.first->c_str();

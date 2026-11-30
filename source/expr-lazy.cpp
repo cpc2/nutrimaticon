@@ -92,6 +92,7 @@ struct Node {
   bool has_and;        // contains K_AND somewhere (only then can it be empty)
   bool has_var;        // contains K_VAR somewhere (derived by substitution)
   bool has_group;      // contains K_GREF or K_GCAP somewhere
+  bool wide;           // its transition table row has every slot
   uint32_t vars;       // the variables it contains, a bit each
   signed char live;    // 0 = unknown, 1 = live, 2 = assumed live, -1 = dead
   uint64_t set;        // K_SET: bit per slot
@@ -161,26 +162,31 @@ class NodeSet {
   size_t mask, count;
 };
 
-// Transition table storage: rows of NSLOTS entries, allocated in chunks so
-// growing it never copies existing rows.
+// Transition table storage: rows of NSLOTS entries, or for terms that few
+// characters can start a match of (most terms of anagrams and word lists),
+// just an entry for each of those. Allocated in chunks so growing it never
+// copies existing rows.
 class TransTable {
  public:
-  int64_t AddRow() {
-    if (used % ROWS_PER_CHUNK == 0)
-      chunks.emplace_back(new int[ROWS_PER_CHUNK * NSLOTS]);
-    int* row = chunks.back().get() + (used % ROWS_PER_CHUNK) * NSLOTS;
-    std::fill(row, row + NSLOTS, UNKNOWN);
-    return used++;
+  int64_t AddRow(int size) {
+    if (chunks.empty() || fill + size > CHUNK) {
+      chunks.emplace_back(new int[CHUNK]);
+      fill = 0;
+    }
+    int* row = chunks.back().get() + fill;
+    std::fill(row, row + size, UNKNOWN);
+    const int64_t at = int64_t(chunks.size() - 1) * CHUNK + fill;
+    fill += size;
+    used += size;
+    return at;
   }
-  int& at(int64_t row, int slot) {
-    return chunks[row / ROWS_PER_CHUNK][(row % ROWS_PER_CHUNK) * NSLOTS + slot];
-  }
-  int64_t size() const { return used * NSLOTS; }
+  int& at(int64_t row, int i) { return chunks[row / CHUNK][row % CHUNK + i]; }
+  int64_t size() const { return used; }
 
  private:
-  static const int64_t ROWS_PER_CHUNK = 4096;
+  static const int64_t CHUNK = 1 << 17;
   std::vector<std::unique_ptr<int[]>> chunks;
-  int64_t used = 0;
+  int64_t fill = 0, used = 0;
 };
 
 // Liveness checks give up (and assume a state can match) after exploring
@@ -342,6 +348,7 @@ class LazyExprEngine {
     n.live = (n.kind == K_EMPTY) ? -1
            : (n.nullable || !(n.has_and || n.has_var)) ? 1 : 0;
     n.trans = -1;
+    n.wide = false;
     n.visit = 0;
     nodes.push_back(std::move(n));
     interned.Insert(nodes, id);
@@ -433,11 +440,15 @@ class LazyExprEngine {
     Node n = {};
     n.kind = K_OR;
     n.a = n.b = -1;
-    n.kids = flat;
+    n.kids.swap(flat);
     return Intern(n);
   }
 
-  Id Or(Id a, Id b) { return Or(std::vector<Id>{a, b}); }
+  Id Or(Id a, Id b) {
+    if (a == EMPTY || a == b) return b;
+    if (b == EMPTY) return a;
+    return Or(std::vector<Id>{a, b});
+  }
 
   // Complement (over all strings of index characters). Terms with
   // variables can't be complemented (the parser doesn't allow it).
@@ -464,12 +475,15 @@ class LazyExprEngine {
   // A group occurrence t ({X}, or unquoted, with spaces around) misprinted
   // ({`X}), or -1 if t isn't one.
   Id MisprintedGroup(Id t) {
-    Node const& n = nodes[t];
-    if (n.kind == K_GREF) return GroupHam(n.a) ? -1 : GRef(n.a + 52);
-    if (n.kind == K_CAT && n.a == space_star && nodes[n.b].kind == K_CAT &&
-        nodes[n.b].b == space_star) {
-      const Id inner = MisprintedGroup(nodes[n.b].a);
-      if (inner >= 0 && nodes[nodes[n.b].a].kind == K_GREF)
+    // (Copied, as making terms can move nodes.)
+    const Kind kind = nodes[t].kind;
+    const Id a = nodes[t].a, b = nodes[t].b;
+    if (kind == K_GREF) return GroupHam(a) ? -1 : GRef(a + 52);
+    if (kind == K_CAT && a == space_star && nodes[b].kind == K_CAT &&
+        nodes[b].b == space_star) {
+      const Id ref = nodes[b].a;
+      const Id inner = MisprintedGroup(ref);
+      if (inner >= 0 && nodes[ref].kind == K_GREF)
         return Cat(space_star, Cat(inner, space_star));
     }
     return -1;
@@ -959,7 +973,7 @@ class LazyExprEngine {
     Node n = {};
     n.kind = K_AND;
     n.a = n.b = -1;
-    n.kids = flat;
+    n.kids.swap(flat);
     return Intern(n);
   }
 
@@ -1175,8 +1189,8 @@ class LazyExprEngine {
   // substituted in. Memoized in the same transition table.
   Id Next(Id n, int slot) {
     if (!nodes[n].has_var) return Derive(n, slot);
-    if (nodes[n].trans < 0) nodes[n].trans = trans.AddRow();
-    Id memo = trans.at(nodes[n].trans, slot);
+    if (!((nodes[n].first >> slot) & 1)) return EMPTY;
+    Id memo = Trans(n, slot);
     if (memo != UNKNOWN) return memo;
 
     // (Alternatives from a K_EXCL have already been bound; the rest come
@@ -1190,8 +1204,24 @@ class LazyExprEngine {
       }
     }
     Id out = Or(outs);
-    trans.at(nodes[n].trans, slot) = out;
+    Trans(n, slot) = out;
     return out;
+  }
+
+  // The memoized transition of a term for a character in its first set.
+  static int TransIndex(Node const& n, int slot) {
+    if (n.wide) return slot;
+    return __builtin_popcountll(n.first & ((uint64_t(1) << slot) - 1));
+  }
+
+  int& Trans(Id n, int slot) {
+    Node& node = nodes[n];
+    if (node.trans < 0) {
+      const int size = __builtin_popcountll(node.first);
+      node.wide = size > NSLOTS / 2;
+      node.trans = trans.AddRow(node.wide ? NSLOTS : size);
+    }
+    return trans.at(node.trans, TransIndex(node, slot));
   }
 
   // Derivative of a term with variables, as alternatives: each one is the
@@ -1413,8 +1443,7 @@ class LazyExprEngine {
     // table: with big word lists, most terms are only ever asked about
     // characters their list entries don't have.)
     if (!((nodes[n].first >> slot) & 1)) return EMPTY;
-    if (nodes[n].trans < 0) nodes[n].trans = trans.AddRow();
-    Id memo = trans.at(nodes[n].trans, slot);
+    Id memo = Trans(n, slot);
     if (memo != UNKNOWN) return memo;
 
     Id out = EMPTY;
@@ -1542,7 +1571,7 @@ class LazyExprEngine {
       }
     }
 
-    trans.at(nodes[n].trans, slot) = out;
+    Trans(n, slot) = out;
     return out;
   }
 
@@ -2107,11 +2136,20 @@ int LazyExprFilter::quick_transition(State from, char ch) const {
   Node const& n = engine->nodes[from];
   if (!((n.first >> slot) & 1)) return 0;
   if (n.trans < 0) return -1;
-  Id next = engine->trans.at(n.trans, slot);
+  Id next = engine->trans.at(n.trans, LazyExprEngine::TransIndex(n, slot));
   if (next == UNKNOWN) return -1;
   if (next == EMPTY) return 0;
   signed char live = engine->nodes[next].live;
   return live == 0 ? -1 : live > 0 ? 1 : 0;
+}
+
+IndexReader::CharSet LazyExprFilter::next_chars(State from) const {
+  // (Slots are a-z, 0-9 and space, in that order.)
+  const uint64_t first = engine->nodes[from].first;
+  IndexReader::CharSet out;
+  out.bits[0] = (((first >> 26) & 0x3FF) << '0') | (((first >> 36) & 1) << ' ');
+  out.bits[1] = (first & LETTERS) << ('a' - 64);
+  return out;
 }
 
 long long LazyExprFilter::LivenessGiveups() const {
