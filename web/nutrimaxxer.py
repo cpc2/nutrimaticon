@@ -418,7 +418,7 @@ SUGGEST_FORM = """<h3>Suggestions</h3>
 
 SUGGEST_DONE = """<body>
 <p>%(message)s</p>
-<p><a href="/">Back to the search</a></p>
+<p><a href="/">Back to Nutrimaxxer</a></p>
 </body></html>
 """
 
