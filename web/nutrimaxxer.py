@@ -16,6 +16,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import select
 import signal
 import socket
@@ -74,6 +75,7 @@ details ul { margin: 4px 0; }
   border: 1px solid GrayText; padding: 6px 10px; font-size: 0.9em; }
 #info h4 { margin: 6px 0 2px 0; }
 #info p { margin: 2px 0; }
+#info p.way { margin: 0 0 4px 0; }
 #info small { opacity: 0.75; }
 .r { white-space: nowrap; cursor: copy; line-height: 1.25; }
 .r.copied { background: Highlight; color: HighlightText; }
@@ -253,8 +255,10 @@ document.addEventListener("DOMContentLoaded", function () {
   });
 
   // An info button by the result under the pointer (or a long press, or
-  // right-click) shows what it is: Wikidata items and Wiktionary entries
-  // named like it, or like runs of its words.
+  // right-click) shows what it is: which entries of the search's @lists
+  // it's made of, and the Wikidata items and Wiktionary entries named like
+  // those, like it, or like runs of its words (the ones in the search's
+  // lists first).
   var infoBtn = document.createElement("span"), infoBox = document.createElement("div");
   infoBtn.id = "infobtn"; infoBtn.textContent = "?"; infoBtn.title = "what is this?";
   infoBtn.hidden = true; infoBox.id = "info"; infoBox.hidden = true;
@@ -274,15 +278,35 @@ document.addEventListener("DOMContentLoaded", function () {
   function showInfo(r) {
     infoBox.innerHTML = "<small>looking up&hellip;</small>";
     place(infoBox, r, true); infoBox.hidden = false;
-    fetch("/info.json?t=" + encodeURIComponent(r.textContent))
+    var query = new URLSearchParams(location.search).get("q") || "";
+    fetch("/info.json?t=" + encodeURIComponent(r.textContent) +
+          "&q=" + encodeURIComponent(query))
       .then(function (x) { return x.json(); })
-      .then(function (spans) {
+      .then(function (data) {
+        var spans = data.spans;
         infoBox.innerHTML = "";
-        if (!spans.length) {
+        data.ways.forEach(function (way, i) {
+          var p = document.createElement("p");
+          p.className = "way";
+          p.appendChild(document.createTextNode(i ? "or " : "made of "));
+          way.forEach(function (part, j) {
+            if (j) p.appendChild(document.createTextNode(" + "));
+            var b = document.createElement("b"); b.textContent = part.entry;
+            var s = document.createElement("small"); s.textContent = " " + part.list;
+            p.appendChild(b); p.appendChild(s);
+          });
+          infoBox.appendChild(p);
+        });
+        if (!spans.length && !data.ways.length) {
           infoBox.innerHTML = "<p><small>Nothing in Wikidata or Wiktionary is named like this; it comes from Wikipedia's text.</small></p>";
         }
         spans.forEach(function (sp) {
-          var h = document.createElement("h4"); h.textContent = sp.span; infoBox.appendChild(h);
+          var h = document.createElement("h4"); h.textContent = sp.span;
+          if (sp.list) {
+            var from = document.createElement("small"); from.textContent = " " + sp.list;
+            h.appendChild(from);
+          }
+          infoBox.appendChild(h);
           sp.wikidata.forEach(function (w) {
             var p = document.createElement("p"), a = document.createElement("a");
             a.href = "https://www.wikidata.org/wiki/" + w.qid; a.target = "_blank";
@@ -412,6 +436,7 @@ SYNTAX = [
   ("@noun, @film", "one entry of a word list (<a href=/#lists>which lists</a>)"),
   ("@actor:american:male", "a list narrowed by qualifiers "
    "(<a href=usage.html#syntax_lists>details</a>)"),
+  ("@film^100, <@@film>", "the 100 best known; an anagram of an entry's letters"),
   ("_ (underscore)", "alphanumeric, not space: [a-z0-9]"),
   ("# (number sign)", "digit: [0-9]"),
   ("- (hyphen)", "optional space: ( ?)"),
@@ -586,33 +611,82 @@ def qualifier_suggestions(prefix):
   return [[w, n] for n, w in sorted(found, reverse=True)[:15]]
 
 
-def info(text):
-  # Wikidata items and Wiktionary entries named like the whole text, or like
-  # runs of its words (longest first), for the info popup.
-  words = text.split()[:12]
+def explain(query, text):
+  # The ways a result is made of entries of the query's @lists, from
+  # find-expr -x: [[{"list": "@film", "entry": "united"}, ...], ...].
+  config = Handler.config
+  if "@" not in query or not text:
+    return []
+  try:
+    run = subprocess.run(
+        [config.find_expr, "-x", text, config.index, query],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
+        preexec_fn=config.limit_child)
+  except (OSError, subprocess.SubprocessError):
+    return []
+  ways = []
+  for line in run.stdout.decode("utf-8", "replace").splitlines():
+    way = []
+    for part in line.split("\t"):
+      name, _, entry = part.partition("=")
+      if entry:
+        way.append({"list": name, "entry": entry})
+    if way:
+      ways.append(way)
+  return ways[:3]
+
+
+def info(text, query=""):
+  # For the info popup: the ways the text is made of entries of the query's
+  # lists, and the Wikidata items and Wiktionary entries named like those
+  # entries, like the whole text, or like runs of its words (longest
+  # first). Items in the lists the query uses come first: a name usually
+  # has many, and the popup is there to say why this one is a result.
+  ways = explain(query, text)
+  category = lambda name: re.match(r"@*([a-z0-9]*)", name).group(1)
+  wanted = {category(m) for m in re.findall(r"@+[a-z0-9]+", query)}
   wd, wt = sorted_tsv("lookup.tsv"), sorted_tsv("lookup-wikt.tsv")
   names = available_lists()
   shown = lambda cats: ",".join(c for c in cats.split(",") if c in names)
+
+  def look_up(span, first):
+    # (Items in `first`, then in any list of the query, then the rest.)
+    def rank(f):
+      cats = set(f[4].split(","))
+      return 0 if cats & first else 1 if cats & wanted else 2
+    found = [f for f in (wd.lines(span, 400) if wd else []) if len(f) >= 5]
+    found.sort(key=rank)  # (stable: otherwise as they were)
+    items = [{"qid": f[1], "name": f[2], "desc": f[3], "cats": shown(f[4])}
+             for f in found[:6]]
+    entries = []
+    for f in (wt.lines(span, 4) if wt else []):
+      if len(f) >= 4:
+        entries.append({"word": f[1], "pos": f[2], "gloss": f[3]})
+    return items, entries
+
   out, covered = [], set()
+  for way in ways:
+    for part in way:
+      if (part["entry"], part["list"]) in covered:
+        continue
+      covered.add((part["entry"], part["list"]))
+      items, entries = look_up(part["entry"], {category(part["list"])})
+      if items or entries:
+        out.append({"span": part["entry"], "list": part["list"],
+                    "wikidata": items, "wiktionary": entries})
+  words = text.split()[:12]
   for size in range(len(words), 0, -1):
     for i in range(len(words) - size + 1):
       span = " ".join(words[i:i + size])
-      if span in covered:
+      if span in covered or any(span == p["entry"] for w in ways for p in w):
         continue
-      items = []
-      for f in (wd.lines(span, 6) if wd else []):
-        if len(f) >= 5:
-          items.append({"qid": f[1], "name": f[2], "desc": f[3], "cats": shown(f[4])})
-      entries = []
-      for f in (wt.lines(span, 4) if wt else []):
-        if len(f) >= 4:
-          entries.append({"word": f[1], "pos": f[2], "gloss": f[3]})
+      items, entries = look_up(span, set())
       if items or entries:
         covered.add(span)
         out.append({"span": span, "wikidata": items, "wiktionary": entries})
     if len(out) >= 12:
       break
-  return out
+  return {"ways": ways, "spans": out}
 
 
 _lists_cache = [None, set()]
@@ -720,7 +794,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
       elif url.path == "/qualifiers.json":
         data = qualifier_suggestions(params.get("p", [""])[0])
       else:
-        data = info(params.get("t", [""])[0][:300])
+        data = info(params.get("t", [""])[0][:300], params.get("q", [""])[0][:1000])
       return self.send_text(json.dumps(data), content_type="application/json")
     if url.path != "/":
       return self.send_static(url.path)

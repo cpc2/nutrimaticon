@@ -9,9 +9,10 @@ and writes into OUTDIR:
                   per line, for make-list; also lists/wikidata.txt, every
                   name (of 40 characters or less) of every item with
                   articles in --wikidata-sitelinks Wikipedias (@wikidata)
-  itemdb.bin      the items in those categories with their facts, for
-                  qualified lists such as @actor:american:male (find-expr
-                  reads it from the list directory; see item-db.h)
+  itemdb.bin      the items in those categories with their facts and how
+                  well known they are, for qualified lists such as
+                  @actor:american:male and @film:top500 (find-expr reads it
+                  from the list directory; see item-db.h)
   qualifiers.tsv  "qualifier<TAB>items" for suggestions while typing
   lookup.tsv      "normalized name<TAB>Qid<TAB>name<TAB>description<TAB>
                   categories", sorted, for the web page's "what is this"
@@ -32,7 +33,9 @@ and any item a fact points to by its name ("tomhanks" for films he's in,
 import argparse
 import array
 import collections
+import gzip
 import importlib.util
+import math
 import os
 import re
 import struct
@@ -202,6 +205,21 @@ def qnum(q):
     return int(q[1:]) if q.startswith("Q") and q[1:].isdigit() else None
 
 
+def load_views(path):
+    # Page views by Q number, from QRank's qrank.csv(.gz): "Q42,1234567".
+    views = array.array("I")
+    with (gzip.open if path.endswith(".gz") else open)(path, "rt") as f:
+        for line in f:
+            q, _, v = line.partition(",")
+            if not q.startswith("Q") or not q[1:].isdigit():
+                continue
+            n = int(q[1:])
+            if n >= len(views):
+                views.frombytes(bytes(4 * (n + 1 - len(views) + (1 << 20))))
+            views[n] = min(int(v), 0xFFFFFFFF)
+    return views
+
+
 def lines(path, kind):
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -237,7 +255,11 @@ def main():
     parser.add_argument("--wikidata-sitelinks", type=int, default=2,
                         help="@wikidata has the items with articles in this many "
                         "Wikipedias (all of them would be a 26M-name list)")
+    parser.add_argument("--qrank", help="qrank.csv.gz (qrank.toolforge.org): page "
+                        "views of each item, to say how well known items are "
+                        "(otherwise it's only how many Wikipedias cover them)")
     args = parser.parse_args()
+    views = load_views(args.qrank) if args.qrank else None
     os.makedirs(os.path.join(args.outdir, "lists"), exist_ok=True)
     log = lambda *a: print(*a, file=sys.stderr, flush=True)
     common = set()
@@ -362,6 +384,7 @@ def main():
     lookup_path = os.path.join(args.outdir, "lookup.unsorted")
     names_blob = open(os.path.join(args.outdir, "itemdb.names"), "wb")
     names_off = array.array("Q", [0])
+    fame = array.array("f")
     keys = {}
     postings = []
     def key_id(k):
@@ -414,6 +437,12 @@ def main():
                     norms.append(norm)
             names_blob.write(("\n".join(norms) + "\n").encode("utf-8"))
             names_off.append(names_blob.tell())
+            # How well known the item is: mostly how many Wikipedias have it
+            # (what lasts), and how much it's read (which also tells apart
+            # the many items a few Wikipedias have, but follows the news).
+            q = qnum(qid)
+            read = views[q] if views is not None and q < len(views) else 0
+            fame.append(sitelinks * sitelinks * math.sqrt(max(read, 1)))
             item_keys = {"cat:" + c for c in cats}
             for prop in ITEM_FACTS:
                 for v in facts.get(prop, ()):
@@ -459,7 +488,8 @@ def main():
             aliases.append((("cat:" + name).encode("utf-8"), [keys[k]]))
     aliases.sort()
     write_itemdb(os.path.join(args.outdir, "itemdb.bin"),
-                 os.path.join(args.outdir, "itemdb.names"), names_off, postings, aliases)
+                 os.path.join(args.outdir, "itemdb.names"), names_off, postings, aliases,
+                 fame)
     os.remove(os.path.join(args.outdir, "itemdb.names"))
 
     # Suggestions: qualifier words by how many items they cover.
@@ -481,14 +511,15 @@ def main():
     log("done")
 
 
-def write_itemdb(path, names_path, names_off, postings, aliases):
-    """itemdb.bin (see item-db.h): "NMITEMS1", the counts of items, keys and
-    aliases, the offsets of eight sections (each 8-byte aligned), then the
+def write_itemdb(path, names_path, names_off, postings, aliases, fame):
+    """itemdb.bin (see item-db.h): "NMITEMS2", the counts of items, keys and
+    aliases, the offsets of nine sections (each 8-byte aligned), then the
     sections: name offsets (uint64 per item + 1), names (each item's names,
     one per line), posting offsets (uint64 per key + 1), postings (uint32
     item numbers, sorted, per key), alias offsets (uint64 per alias + 1),
-    aliases (sorted strings), alias value offsets (uint64 per alias + 1) and
-    alias values (uint32 key numbers)."""
+    aliases (sorted strings), alias value offsets (uint64 per alias + 1),
+    alias values (uint32 key numbers) and how well known each item is (a
+    float per item)."""
     n_items, n_keys, n_aliases = len(names_off) - 1, len(postings), len(aliases)
     post_off = array.array("Q", [0])
     for p in postings:
@@ -502,17 +533,17 @@ def write_itemdb(path, names_path, names_off, postings, aliases):
         alias_val_off.append(len(vals))
     sizes = [8 * (n_items + 1), os.path.getsize(names_path), 8 * (n_keys + 1),
              4 * post_off[-1], 8 * (n_aliases + 1), len(blob), 8 * (n_aliases + 1),
-             4 * len(vals)]
-    header = 8 + 3 * 8 + 8 * 8
+             4 * len(vals), 4 * n_items]
+    header = 8 + 3 * 8 + 9 * 8
     offsets, pos = [], header
     for size in sizes:
         offsets.append(pos)
         pos += size
         pos += (-pos) % 8
     with open(path + ".tmp", "wb") as f:
-        f.write(b"NMITEMS1")
+        f.write(b"NMITEMS2")
         f.write(struct.pack("<3Q", n_items, n_keys, n_aliases))
-        f.write(struct.pack("<8Q", *offsets))
+        f.write(struct.pack("<9Q", *offsets))
         def section(i):
             f.write(b"\0" * (offsets[i] - f.tell()))
             assert f.tell() == offsets[i]
@@ -532,6 +563,7 @@ def write_itemdb(path, names_path, names_off, postings, aliases):
         section(5); f.write(blob)
         section(6); alias_val_off.tofile(f)
         section(7); vals.tofile(f)
+        section(8); fame.tofile(f)
     os.replace(path + ".tmp", path)
 
 

@@ -1,6 +1,7 @@
 #include "index.h"
 #include "search.h"
 #include "expr-lazy.h"
+#include "normalize.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,17 +14,22 @@
 static void Usage(const char* argv0) {
   fprintf(stderr,
           "usage: %s [-r reversed.index] [-f | -b] input.index expression\n"
+          "       %s -x text input.index expression\n"
           "  -r file  reversed index (from make-index -r), used when the\n"
           "           pattern is much more constrained at its end; by default\n"
           "           NAME.rev.index is used if it exists for NAME.index\n"
           "  -f       always search forward\n"
-          "  -b       always search backward (needs a reversed index)\n",
-          argv0);
+          "  -b       always search backward (needs a reversed index)\n"
+          "  -x text  don't search: print which entries of the expression's\n"
+          "           @lists this match of it is made of (list=entry, with\n"
+          "           tabs between, a line for each way), if it says\n",
+          argv0, argv0);
   exit(2);
 }
 
 int main(int argc, char *argv[]) {
   std::string reversed_path;
+  const char* explain = NULL;
   bool explicit_reversed = false, force_forward = false, force_backward = false;
   int arg = 1;
   for (; arg < argc && argv[arg][0] == '-' && argv[arg][1] != '\0'; ++arg) {
@@ -34,6 +40,8 @@ int main(int argc, char *argv[]) {
       force_forward = true;
     } else if (!strcmp(argv[arg], "-b")) {
       force_backward = true;
+    } else if (!strcmp(argv[arg], "-x") && arg + 1 < argc) {
+      explain = argv[++arg];
     } else {
       Usage(argv[0]);
     }
@@ -53,6 +61,18 @@ int main(int argc, char *argv[]) {
     size_t slash = dir.rfind('/');
     dir = (slash == std::string::npos) ? "lists" : dir.substr(0, slash) + "/lists";
     filter.SetListDirectory(dir);
+  }
+
+  if (explain != NULL) {
+    std::string text = NormalizeText(explain, strlen(explain));
+    if (!text.empty()) text.pop_back();  // (the final space)
+    for (LazyExprFilter::Parts const& parts : filter.Explain(expr, text, 3)) {
+      for (size_t i = 0; i < parts.size(); ++i)
+        printf("%s%s=%s", i ? "\t" : "", parts[i].first.c_str(),
+               parts[i].second.c_str());
+      printf("\n");
+    }
+    return 0;
   }
 
   // Matches must end with a space, so they are complete words.

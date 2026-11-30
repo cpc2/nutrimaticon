@@ -19,6 +19,8 @@
 #include <stdio.h>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 class LazyExprEngine;
 
@@ -38,6 +40,15 @@ class LazyExprFilter: public SearchFilter {
   // After a failed Parse, a description of what was wrong if it wasn't
   // the syntax (such as a missing word list), or "".
   std::string const& Error() const;
+
+  // Which entries of an expression's word lists a match of it is made of:
+  // each way found (the best `most`, those with the longest entries first)
+  // is the lists as written ("@film", "@@book") with an entry each. Empty
+  // if the text isn't a match or the expression has no lists. (Parses the
+  // expression many times: use a filter of its own.)
+  typedef std::vector<std::pair<std::string, std::string>> Parts;
+  std::vector<Parts> Explain(const char* expr, std::string const& text,
+                             size_t most);
 
   // Switches to matching reversed text (for searching a reversed index).
   void SetReversed(bool reverse);

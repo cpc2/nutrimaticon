@@ -1,7 +1,8 @@
 // The item database for qualified word lists such as @actor:american:male
 // (written by make-itemdb.py as itemdb.bin in the list directory): items
-// (Wikidata items in some category), their names, and for each fact key
-// ("cat:actor", a nationality, a decade...) the sorted items that have it.
+// (Wikidata items in some category), their names, how well known they are,
+// and for each fact key ("cat:actor", a nationality, a decade...) the
+// sorted items that have it.
 // Words (qualifiers, and "cat:NAME" for categories) map to keys. The file is
 // mapped into memory.
 
@@ -31,6 +32,11 @@ class ItemDb {
   // An item's names (normalized), one per line.
   std::string Names(uint32_t item) const;
 
+  // How well known an item is (more is better known), if the database
+  // says: ones written before it did have has_fame() false.
+  bool has_fame() const { return fame != nullptr; }
+  float Fame(uint32_t item) const { return fame[item]; }
+
  private:
   void* map = nullptr;
   size_t map_size = 0;
@@ -43,6 +49,7 @@ class ItemDb {
   const char* alias_blob = nullptr;
   const uint64_t* alias_val_off = nullptr;
   const uint32_t* alias_vals = nullptr;
+  const float* fame = nullptr;
 };
 
 #endif  // ITEM_DB_H

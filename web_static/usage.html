@@ -365,11 +365,39 @@ name of anything a fact points to (a series, a universe, a genre, an
 author, a team, an award, a type), written without spaces. The search box
 suggests them as you type after the colon.</p>
 
+<p><tt>^</tt> and a number keeps only the <b>best known</b> of such a list:
+<tt><a href="/?q=%22%40film%5E100%22">@film^100</a></tt> is the 100 best
+known films, <tt>@actor:american^50</tt> the 50 best known American actors
+(going by how many Wikipedias have an article about each, and how much those
+are read).</p>
+
+<p><tt>@@</tt><i>name</i> in an anagram is the <b>letters of an entry</b>,
+which go anywhere among the anagram's other parts, where
+<tt>@</tt><i>name</i> there is a whole entry:
+<tt><a href="/?q=%22%3C%40%40comuneofitaly%3E%22%26%21%40comuneofitaly">"&lt;@@comuneofitaly&gt;"&amp;!@comuneofitaly</a></tt>
+finds anagrams of Italian towns ("more" for Rome, "romance" for Cremona)
+that aren't towns themselves. Other parts work as usual:
+<tt>&lt;s@@film&gt;</tt> is a film and an s, <tt>&lt;_@@film&gt;</tt> a film
+and any letter, <tt>&lt;(ing)@@film&gt;</tt> a film around "ing". With
+<tt>-1</tt> one of the entry's letters is left out
+(<tt>&lt;@@film-1&gt;</tt>; <tt>&lt;_@@film-1&gt;</tt> is a film with one
+letter changed, anagrammed), and after a slash any of them can be:
+<tt>"_{6}"/@@film</tt> is six letters all from one film. An anagram can have
+one such list. Only entries of 3 to 16 letters count, and for lists of
+things from Wikidata only the 500 best known, unless the name says
+(<tt>@@film^2000</tt>, or <tt>@@comuneofitaly^all</tt>); other lists can
+have up to 20,000 entries. More entries make a search slower, and its
+results mostly anagrams of things nobody has heard of.</p>
+
 <p>To see what a result is, point at it and click the <b>?</b> next to it
-(or right-click, or long-press on a phone): it lists Wikidata items and
-Wiktionary entries named like the result, or like runs of its words, with
-links. That explains surprises like "a b" (A.B., from Wiktionary), though
-not phrases that only come from Wikipedia's text.</p>
+(or right-click, or long-press on a phone). If the search has lists, it
+says which entries the result is made of ("united kingdom" as the film
+"united" and the book "kingdom", "more" as an anagram of "rome"). Then it
+lists Wikidata items and Wiktionary entries named like those entries, like
+the result, or like runs of its words, with links, the ones in the search's
+lists first (so for <tt>@country</tt> it shows which Marion is a country).
+That explains surprises like "a b" (A.B., from Wiktionary), though not
+phrases that only come from Wikipedia's text.</p>
 
 <p>Three lists are made from pronunciations (the
 <a href="http://www.speech.cs.cmu.edu/cgi-bin/cmudict">CMU Pronouncing

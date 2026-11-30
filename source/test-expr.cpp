@@ -151,6 +151,23 @@ static void TestParseFails(const char* expr) {
   }
 }
 
+// Checks which list entries a match is made of: `want` is the first way
+// found, as "list=entry" with commas between ("" if there should be none).
+static void TestExplain(const char* expr, const char* text, const char* want) {
+  LazyExprFilter filter;
+  std::vector<LazyExprFilter::Parts> ways = filter.Explain(expr, text, 3);
+  std::string got;
+  if (!ways.empty()) {
+    for (auto const& part : ways[0])
+      got += (got.empty() ? "" : ",") + part.first + "=" + part.second;
+  }
+  if (got != want) {
+    fprintf(stderr, "FAIL: explain [%s] \"%s\" -> \"%s\" (expected \"%s\")\n",
+            expr, text, got.c_str(), want);
+    exit(1);
+  }
+}
+
 static void TestNormalize(const char* in, const char* want) {
   std::string got = NormalizeText(in, strlen(in));
   if (got != want) {
@@ -400,10 +417,140 @@ int main(int argc, char *argv[]) {
       "sky ",
       "red ");
 
-  TestIndex(  // in an anagram
+  TestIndex(  // in an anagram, in parentheses: a whole entry
       "\"<(@color)s>\" ",
       "sred ",
       "redss ");
+
+  // "@@name" in an anagram is the letters of an entry, which go anywhere
+  // among the other parts.
+  TestIndex(
+      "\"<@@color>\" ",
+      "der ",
+      "ders ");
+
+  TestIndex(  // (the entry's spaces don't count)
+      "\"<@@color>\" ",
+      "yvanbleu ",
+      "yvanble ");
+
+  TestIndex(  // unquoted, with spaces anywhere
+      "<@@thing> ",
+      "ho use gib ",
+      "ho use gi ");
+
+  TestIndex(
+      "\"/@@color\" ",
+      "eulb ",
+      "eul ");
+
+  TestIndex(  // with another letter
+      "\"<s@@color>\" ",
+      "ders ",
+      "der ");
+
+  TestIndex(
+      "\"<s@@color>\" ",
+      "drse ",
+      "drxe ");
+
+  TestIndex(  // with an unknown letter
+      "\"<_@@color>\" ",
+      "dxer ",
+      "der ");
+
+  TestIndex(  // with a chunk, which stays whole
+      "\"<(xy)@@thing>\" ",
+      "cxyar ",
+      "cxayr ");
+
+  TestIndex(  // with optional parts
+      "\"<s?@@color>\" ",
+      "der ",
+      "derss ");
+
+  TestIndex(  // with a whole entry of another list
+      "\"<@@color@thing>\" ",
+      "dcarer ",
+      "dcraer ");
+
+  TestIndex(  // with letters left out
+      "\"<@@color-1>\" ",
+      "nerg ",
+      "neerg ");
+
+  TestIndex(
+      "\"<@@color-2>\" ",
+      "ub ",
+      "geer ");
+
+  TestIndex(  // one letter changed
+      "\"<_@@color-1>\" ",
+      "xulb ",
+      "xyulb ");
+
+  TestIndex(  // made from an entry's letters, as p/letters
+      "\"_{3}/@@thing\" ",
+      "hub ",
+      "hubs ");
+
+  TestIndex(
+      "\"g_*/@@color\" ",
+      "gene ",
+      "genes ");
+
+  TestIndex(  // with the other operators
+      "\"<@@color>\"&!@color ",
+      "der ",
+      "red ");
+
+  TestIndex(
+      "\"<@@color>ish\" ",
+      "derish ",
+      "derish ");
+
+  TestIndex(
+      "\"`<@@color>\"&_{3} ",
+      "dxr ",
+      "der ");
+
+  TestIndex(  // in a pattern word: a color's letters and one more, twice
+      "\"=<a@@color>a=\" ",
+      "drxex ",
+      "drxey ");
+
+  TestIndex(  // in a group
+      "\"{X:<@@color>}{X}\" ",
+      "derder ",
+      "derred ");
+
+  TestMinLetters("<@@color>", 3);
+  TestMinLetters("<s@@color>", 4);
+  TestMinLetters("<@@color-1>", 2);
+  TestMinLetters("<@@color@thing>", 4);  // (a whole entry counts as 1)
+  TestMinLetters("_*/@@color", 0);
+
+  TestParseFails("<@@color?>");
+  TestParseFails("<@@color*>");
+  TestParseFails("<@@color{2}>");
+  TestParseFails("<@@color-0>");
+  TestParseFails("<@@color-9>");  // no entry has that many letters to spare
+  TestParseFails("<@@nosuchlist>");
+  TestParseFails("<@@color@@thing>");  // (one loose list)
+
+  // Which entries a match is made of.
+  TestExplain("\"@color @thing\"", "red car", "@color=red,@thing=car");
+  TestExplain("@color@thing", "navy blue sky", "@color=navy blue,@thing=sky");
+  TestExplain("<@color@thing>", "big housered", "@color=red,@thing=big house");
+  TestExplain("\"<@@color>\"", "der", "@@color=red");
+  TestExplain("\"<@@color>\"", "yvanbleu", "@@color=navy blue");
+  TestExplain("\"<s@@color>\"", "ders", "@@color=red");
+  TestExplain("\"<@@color-1>\"", "nerg", "@@color=green");
+  TestExplain("\"<@@color@thing>\"", "dcarer", "@@color=red,@thing=car");
+  TestExplain("\"{X:@color}{X}\"", "redred", "@color=red");
+  TestExplain("\"@color @thing\"", "red cars", "");
+  TestExplain("\"_*\"", "red car", "");
+  TestParseFails("a/@@color-1");
 
   // Groups: {X:pattern} captures, {X} repeats it.
   TestIndex(

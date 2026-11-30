@@ -521,6 +521,144 @@ static int CheckLists(std::vector<std::string> const& strings) {
   return CheckReverse(with_list, strings);
 }
 
+// Loose lists in anagrams: <@@fz> and the like (the letters of an entry,
+// anywhere among the other parts, some of them left out with @@fz-N)
+// against brute force.
+struct LooseCase {
+  std::vector<std::string> sorted;  // each entry's letters, in order
+  std::vector<std::string> parts;   // letters, "_" or chunks: each used once
+  int spare;                        // letters of the entry to leave out
+  bool some;                        // any of its letters will do (p/@fz)
+};
+
+static bool LooseEnd(LooseCase const& c, std::string used) {
+  std::sort(used.begin(), used.end());
+  for (std::string const& entry : c.sorted) {
+    if (!std::includes(entry.begin(), entry.end(), used.begin(), used.end()))
+      continue;
+    if (c.some || entry.size() == used.size() + c.spare) return true;
+  }
+  return false;
+}
+
+// Is s (from `at` on) the rest of an anagram, with these parts still to
+// come and these letters used for the list so far?
+static bool IsLoose(LooseCase const& c, std::string const& s, size_t at,
+                    std::vector<bool>* done, std::string* used) {
+  if (at == s.size()) {
+    for (bool d : *done) if (!d) return false;
+    return LooseEnd(c, *used);
+  }
+  used->push_back(s[at]);
+  const bool as_letter = IsLoose(c, s, at + 1, done, used);
+  used->pop_back();
+  if (as_letter) return true;
+  for (size_t i = 0; i < c.parts.size(); ++i) {
+    std::string const& part = c.parts[i];
+    if ((*done)[i]) continue;
+    if (part != "_" && s.compare(at, part.size(), part) != 0) continue;
+    (*done)[i] = true;
+    const bool as_part = IsLoose(c, s, at + part.size(), done, used);
+    (*done)[i] = false;
+    if (as_part) return true;
+  }
+  return false;
+}
+
+static int CheckLoose(std::vector<std::string> const& strings) {
+  LooseCase c;
+  std::vector<std::vector<uint8_t>> entries;
+  std::string shown;
+  const int n = 1 + Rand(4);
+  size_t longest = 0;
+  for (int i = 0; i < n; ++i) {
+    std::string w;
+    const int len = 2 + Rand(4);
+    for (int j = 0; j < len; ++j) {
+      const bool space = j > 0 && j < len - 1 && w.back() != ' ' && Rand(5) == 0;
+      w += space ? ' ' : "abc"[Rand(3)];
+    }
+    shown += (shown.empty() ? "" : "|") + w;
+    entries.emplace_back();
+    for (char ch : w) entries.back().push_back(WordList::Slot(ch));
+    w.erase(std::remove(w.begin(), w.end(), ' '), w.end());
+    std::sort(w.begin(), w.end());
+    if (w.size() < 3) continue;  // (too short to anagram: see LetterTree)
+    longest = std::max(longest, w.size());
+    c.sorted.push_back(w);
+  }
+  static const std::string name = "fzl" + std::to_string(getpid());
+  std::string error;
+  if (!WordList::Write(entries, name + ".list", &error)) {
+    printf("LIST WRITE FAIL: %s\n", error.c_str());
+    return 1;
+  }
+
+  // Parts go before the list (a list's name ends at the first character
+  // that isn't a letter or a digit).
+  std::string inside;
+  const int extra = Rand(3);
+  for (int i = 0; i < extra; ++i) {
+    static const char* kinds[] = {"a", "b", "c", "_", "(ab)", "(ca)"};
+    std::string part = kinds[Rand(6)];
+    inside += part;
+    if (part[0] == '(') part = part.substr(1, part.size() - 2);
+    c.parts.push_back(part);
+  }
+  inside += "@@" + name;
+  c.spare = 0;
+  c.some = false;
+  const bool quoted = Rand(2);
+  std::string expr;
+  const int form = Rand(4);
+  if (form == 0) {  // made from the letters: every part is optional
+    c.some = true;
+    expr = ".*/" + inside;
+  } else {
+    if (form == 1 && longest > 1) {
+      c.spare = 1 + Rand(longest - 1);
+      inside += "-" + std::to_string(c.spare);
+    }
+    expr = (form == 2) ? "/" + inside : "<" + inside + ">";
+  }
+  if (quoted) expr = "\"" + expr + "\"";
+
+  LazyExprFilter lazy;
+  const char* p = lazy.Parse(expr.c_str(), false);
+  if (p == NULL || *p != '\0') {
+    printf("LOOSE PARSE FAIL [%s] (list %s)\n", expr.c_str(), shown.c_str());
+    return 1;
+  }
+  for (std::string const& s : strings) {
+    // Unquoted, spaces can go anywhere (as they can where .* has them).
+    std::string letters = s;
+    if (!quoted || c.some)
+      letters.erase(std::remove(letters.begin(), letters.end(), ' '), letters.end());
+    bool want = letters.find(' ') == std::string::npos;
+    if (want && c.some) {
+      // (Any of the parts, as well as any of the letters.)
+      want = false;
+      for (int mask = 0; mask < (1 << c.parts.size()) && !want; ++mask) {
+        std::vector<bool> done(c.parts.size());
+        for (size_t i = 0; i < c.parts.size(); ++i) done[i] = (mask >> i) & 1;
+        std::string used;
+        want = IsLoose(c, letters, 0, &done, &used);
+      }
+    } else if (want) {
+      std::vector<bool> done(c.parts.size(), false);
+      std::string used;
+      want = IsLoose(c, letters, 0, &done, &used);
+    }
+    const bool got = Accepts(lazy, lazy.start(), s);
+    if (want != got) {
+      printf("LOOSE WRONG [%s] (list %s) on \"%s\": want %d got %d\n",
+             expr.c_str(), shown.c_str(), s.c_str(), want, got);
+      return 1;
+    }
+  }
+  return CheckReverse(expr, strings);
+}
+
 // Groups: a pattern with {X:E}...{X} must match exactly what it matches
 // with every occurrence of X written out as some string E matches (one of
 // them), for every such string short enough to matter.
@@ -672,9 +810,11 @@ int main(int argc, char* argv[]) {
     failures += CheckVars(var_strings);
     failures += CheckOperators(var_strings);
     failures += CheckLists(var_strings);
+    failures += CheckLoose(var_strings);
     failures += CheckGroups(var_strings);
   }
   remove(("fz" + std::to_string(getpid()) + ".list").c_str());
+  remove(("fzl" + std::to_string(getpid()) + ".list").c_str());
 
   printf("%s: %d iterations, %d failures, %d skipped (legacy too slow)\n",
          failures ? "FAIL" : "PASS", iterations, failures, skipped);

@@ -19,7 +19,7 @@ bool ItemDb::Open(std::string const& path, std::string* error) {
     return false;
   }
   struct stat st;
-  const size_t header = 8 + 3 * 8 + 8 * 8;
+  size_t header = 8 + 3 * 8 + 8 * 8;
   if (fstat(fd, &st) != 0 || size_t(st.st_size) < header) {
     close(fd);
     *error = path + " is not an item database";
@@ -34,13 +34,16 @@ bool ItemDb::Open(std::string const& path, std::string* error) {
     return false;
   }
   const char* base = static_cast<const char*>(map);
-  if (memcmp(base, "NMITEMS1", 8) != 0) {
+  // (NMITEMS2 added how well known items are, as a ninth section.)
+  const bool has_fame = memcmp(base, "NMITEMS2", 8) == 0;
+  if (has_fame) header += 8;
+  if ((!has_fame && memcmp(base, "NMITEMS1", 8) != 0) || map_size < header) {
     *error = path + " is not an item database";
     return false;
   }
-  uint64_t counts[3], offsets[8];
+  uint64_t counts[3], offsets[9] = {0};
   memcpy(counts, base + 8, sizeof(counts));
-  memcpy(offsets, base + 32, sizeof(offsets));
+  memcpy(offsets, base + 32, (has_fame ? 9 : 8) * sizeof(*offsets));
   for (uint64_t o : offsets) {
     if (o > map_size || o % 8 != 0) {
       *error = path + " is damaged";
@@ -58,6 +61,13 @@ bool ItemDb::Open(std::string const& path, std::string* error) {
   alias_blob = base + offsets[5];
   alias_val_off = reinterpret_cast<const uint64_t*>(base + offsets[6]);
   alias_vals = reinterpret_cast<const uint32_t*>(base + offsets[7]);
+  if (has_fame) {
+    if (offsets[8] + 4 * n_items > map_size) {
+      *error = path + " is damaged";
+      return false;
+    }
+    fame = reinterpret_cast<const float*>(base + offsets[8]);
+  }
   return true;
 }
 

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -189,6 +190,170 @@ class TransTable {
   int64_t fill = 0, used = 0;
 };
 
+// The letters of a word list's entries, for anagrams of an entry (<@@list>):
+// each entry's letters, in a fixed order, as a path in a tree. An anagram's
+// state is the letters it has used; the tree says whether some entry has
+// them all, and what else such entries have. (Commoner letters come first
+// in the order, so they're matched near the root, and rarer ones are in few
+// branches: the entries with some letters are found without reading many
+// of the others.)
+class LetterTree {
+ public:
+  static const int kLetters = NSLOTS - 1;  // (spaces don't count)
+  // Entries with fewer or more letters than these are left out: one or two
+  // letters are in most lists (films called "M" and "Up"), and with those
+  // nearly anything is an anagram of an entry and some other letters.
+  // (Long ones also make a search slow: the more letters an entry has, the
+  // more beginnings of phrases could go on to be anagrams of it.)
+  static const int kMinSize = 3, kMaxSize = 16;
+
+  explicit LetterTree(WordList const& list) {
+    std::vector<std::string> all;  // each entry's letters, as ranks in order
+    uint8_t counts[kLetters] = {0};
+    Collect(list, list.root(false), counts, 0, &all);
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    nodes.emplace_back();
+    if (!all.empty()) Fill(0, all, 0, all.size(), 0);
+  }
+
+  // What the entries with some letters (and `spare` others) are like.
+  struct Found {
+    bool some = false;    // there are such entries
+    bool whole = false;   // ...and one has nothing but those
+    uint64_t more = 0;    // the slots of letters they have besides (a superset)
+    int least = INT_MAX;  // the fewest letters one has besides
+  };
+
+  // (used: how many of each slot's letter, total in all.)
+  Found Find(const uint8_t* used, int total, int spare) const {
+    Found out;
+    if (total + spare > kMaxSize) return out;
+    Query q;
+    q.size = total + spare;
+    q.num = 0;
+    for (int r = 0; r < kLetters; ++r)
+      for (int i = 0; i < used[SlotOfRank(r)]; ++i) q.need[q.num++] = r;
+    uint64_t rest = 0;
+    for (int i = q.num; i-- > 0;) {
+      rest |= uint64_t(1) << SlotOfRank(q.need[i]);
+      q.rest[i] = rest;
+    }
+    Walk(0, 0, 0, q, &out);
+    return out;
+  }
+
+ private:
+  struct TNode {
+    uint64_t below = 0;  // the slots of the letters under this node
+    uint64_t sizes = 0;  // bit n: an entry with n letters ends here or below
+    uint32_t kids = 0;   // its children are nodes kids to kids + num - 1
+    uint8_t num = 0, rank = 0, slot = 0;  // (the letter that leads here)
+  };
+
+  struct Query {
+    int size, num;
+    uint8_t need[kMaxSize];   // the ranks of the letters used, in order
+    uint64_t rest[kMaxSize];  // the slots of need[i] and those after it
+  };
+
+  static int SlotOfRank(int rank) {
+    static const char kOrder[] = "eaiotnrslcdumhgpbyfkvwzxjq0123456789";
+    return SlotOf(kOrder[rank]);
+  }
+
+  static void Collect(WordList const& list, uint32_t node, uint8_t* counts,
+                      int total, std::vector<std::string>* all) {
+    const uint64_t mask = list.mask(node);
+    if (WordList::terminal(mask) && total >= kMinSize) {
+      std::string letters;
+      for (int r = 0; r < kLetters; ++r)
+        letters.append(counts[SlotOfRank(r)], char(r));
+      all->push_back(letters);
+    }
+    for (uint64_t rem = mask & ALL_SLOTS; rem != 0; rem &= rem - 1) {
+      const int slot = __builtin_ctzll(rem);
+      const uint32_t next = list.child(node, slot);
+      if (slot == kLetters) {
+        Collect(list, next, counts, total, all);
+      } else if (total < kMaxSize) {
+        ++counts[slot];
+        Collect(list, next, counts, total + 1, all);
+        --counts[slot];
+      }
+    }
+  }
+
+  // Makes the tree under node `at` for all[lo..hi), which are sorted and
+  // the same up to `depth`.
+  void Fill(uint32_t at, std::vector<std::string> const& all, size_t lo,
+            size_t hi, size_t depth) {
+    uint64_t sizes = 0, below = 0;
+    if (all[lo].size() == depth) {  // (the one that ends here is first)
+      sizes |= uint64_t(1) << depth;
+      ++lo;
+    }
+    const uint32_t kids = nodes.size();
+    uint32_t num = 0;
+    for (size_t i = lo; i < hi; ++i)
+      if (i == lo || all[i][depth] != all[i - 1][depth]) ++num;
+    nodes.resize(kids + num);
+    uint32_t kid = kids;
+    for (size_t i = lo; i < hi; ++kid) {
+      size_t j = i;
+      while (j < hi && all[j][depth] == all[i][depth]) ++j;
+      const uint8_t rank = all[i][depth];
+      nodes[kid].rank = rank;
+      nodes[kid].slot = SlotOfRank(rank);
+      Fill(kid, all, i, j, depth + 1);
+      sizes |= nodes[kid].sizes;
+      below |= nodes[kid].below | uint64_t(1) << SlotOfRank(rank);
+      i = j;
+    }
+    nodes[at].kids = kids;
+    nodes[at].num = num;
+    nodes[at].sizes = sizes;
+    nodes[at].below = below;
+  }
+
+  // Looks under node `at`, where need[0..i) have been matched and the
+  // letters in `passed` are there besides.
+  void Walk(uint32_t at, int i, uint64_t passed, Query const& q,
+            Found* out) const {
+    TNode const& node = nodes[at];
+    if (i == q.num) {  // every entry from here on has the letters
+      const uint64_t sizes = node.sizes >> q.size;
+      if (sizes == 0) return;
+      out->some = true;
+      if (sizes & 1) out->whole = true;
+      out->least = std::min(out->least, __builtin_ctzll(sizes));
+      if (sizes >> 1) out->more |= passed | node.below;
+      return;
+    }
+    for (uint32_t k = node.kids; k < node.kids + node.num; ++k) {
+      TNode const& kid = nodes[k];
+      if (kid.rank > q.need[i]) break;  // (need[i] would have come by now)
+      const uint64_t has = kid.below | uint64_t(1) << kid.slot;
+      if ((q.rest[i] & ~has) != 0 || (kid.sizes >> q.size) == 0) continue;
+      if (kid.rank == q.need[i]) {
+        Walk(k, i + 1, passed, q, out);
+      } else {
+        Walk(k, i, passed | uint64_t(1) << kid.slot, q, out);
+      }
+    }
+  }
+
+  std::vector<TNode> nodes;  // (nodes[0] is the root)
+};
+
+// Lists with more entries than this can't be anagrammed that way: a search
+// has to look through much of the tree for each new set of letters, and
+// with so many entries most short phrases are anagrams of one anyway.
+// Lists of things from Wikidata are cut down to the best known instead
+// (see ItemList), this many unless the pattern says (@@film^5000).
+const size_t kMaxLooseEntries = 20000;
+const int kLooseItems = 500;
+
 // Liveness checks give up (and assume a state can match) after exploring
 // this many states, so pathological queries degrade to weaker pruning
 // instead of hanging. After the global budget, checks are skipped entirely.
@@ -268,6 +433,7 @@ class LazyExprEngine {
         for (size_t i = 0; i < perm_parts[n.a].size(); ++i)
           if (PermCount(n, i) > 0)
             n.nullable = n.nullable && nodes[perm_parts[n.a][i]].nullable;
+        if (n.b >= 0) n.nullable = n.nullable && loose_states[n.b].whole;
         break;
     }
 
@@ -341,6 +507,10 @@ class LazyExprEngine {
         n.first = 0;
         for (size_t i = 0; i < perm_parts[n.a].size(); ++i)
           if (PermCount(n, i) > 0) n.first |= nodes[perm_parts[n.a][i]].first;
+        if (n.b >= 0) {
+          n.first |= loose_states[n.b].more;
+          if (perm_spaced[n.a]) n.first |= uint64_t(1) << (NSLOTS - 1);
+        }
         break;
     }
 
@@ -846,15 +1016,36 @@ class LazyExprEngine {
 
   // Qualified lists (@actor:american:male): the names of the items in the
   // category with all the qualifiers, from the item database (itemdb.bin).
+  // With ^N at the end (@film^500, @actor:american^100), only the N best
+  // known of them.
   std::unique_ptr<ItemDb> item_db;
   bool item_db_tried = false;
 
-  int ItemList(std::string const& name) {
+  ItemDb* OpenItemDb() {
     if (!item_db_tried) {
       item_db_tried = true;
       std::unique_ptr<ItemDb> db(new ItemDb);
       std::string why;
       if (db->Open(list_dir + "/itemdb.bin", &why)) item_db = std::move(db);
+    }
+    return item_db.get();
+  }
+
+  // Whether the best known entries of a list can be told (it's a category
+  // of items, and the database says how well known items are).
+  bool HasFame(std::string const& category) {
+    return OpenItemDb() != NULL && item_db->has_fame() &&
+           !item_db->Keys("cat:" + category).empty();
+  }
+
+  int ItemList(std::string const& full) {
+    OpenItemDb();
+    size_t most = 0;  // (0: all of them)
+    std::string name = full;
+    const size_t caret = full.find('^');
+    if (caret != std::string::npos) {
+      name = full.substr(0, caret);
+      most = strtoul(full.c_str() + caret + 1, NULL, 10);
     }
     std::vector<std::string> words;
     size_t at = 0;
@@ -862,12 +1053,18 @@ class LazyExprEngine {
       words.push_back(name.substr(at, colon - at));
     words.push_back(name.substr(at));
     if (!item_db) {
-      error = "no item database for @" + name + " (itemdb.bin is missing)";
+      error = "no item database for @" + full + " (itemdb.bin is missing)";
+      return -1;
+    }
+    if (most > 0 && !item_db->has_fame()) {
+      error = "the item database doesn't say how well known things are, for @" +
+              full + " (it's from before make-itemdb.py did)";
       return -1;
     }
     std::vector<uint32_t> keys = item_db->Keys("cat:" + words[0]);
     if (keys.empty()) {
-      error = "@" + words[0] + " can't be qualified (only categories of things can)";
+      error = "@" + words[0] + " can't be qualified or cut down to the best "
+              "known with ^ (only categories of things can)";
       return -1;
     }
     std::vector<uint32_t> items = item_db->Items(keys);
@@ -881,6 +1078,15 @@ class LazyExprEngine {
       std::set_intersection(items.begin(), items.end(), with.begin(), with.end(),
                             std::back_inserter(both));
       items.swap(both);
+    }
+    if (most > 0 && items.size() > most) {
+      ItemDb const& db = *item_db;
+      std::partial_sort(items.begin(), items.begin() + most, items.end(),
+                        [&db](uint32_t x, uint32_t y) {
+                          const float fx = db.Fame(x), fy = db.Fame(y);
+                          return fx != fy ? fx > fy : x < y;
+                        });
+      items.resize(most);
     }
     std::vector<std::vector<uint8_t>> entries;
     for (uint32_t item : items) {
@@ -902,8 +1108,104 @@ class LazyExprEngine {
     std::unique_ptr<WordList> list(new WordList);
     list->Build(std::move(entries));
     lists.push_back(std::move(list));
-    list_ids[name] = lists.size() - 1;
+    list_ids[full] = lists.size() - 1;
     return lists.size() - 1;
+  }
+
+  // The lists a pattern uses, in order, and lists to use instead of some
+  // of them (by number): Explain tries an entry at a time that way.
+  struct ListUse {
+    std::string name;  // as written
+    int list;
+    bool loose;        // its letters are loose in an anagram ("@@name")
+    int spare;         // ...with this many left out (-1: any)
+  };
+  std::vector<ListUse> list_uses;
+  std::map<size_t, int> list_swaps;
+  std::unordered_map<std::string, int> entry_lists;
+
+  // A list of one entry.
+  int EntryList(std::string const& entry) {
+    auto found = entry_lists.find(entry);
+    if (found != entry_lists.end()) return found->second;
+    std::vector<std::vector<uint8_t>> entries(1);
+    for (char c : entry) entries[0].push_back(WordList::Slot(c));
+    std::unique_ptr<WordList> list(new WordList);
+    list->Build(std::move(entries));
+    lists.push_back(std::move(list));
+    return entry_lists[entry] = lists.size() - 1;
+  }
+
+  // The entries of a list that some text could have in it, for Explain:
+  // whole (spelled out in it, spaces aside), or loose (made of its
+  // letters, and up to `spare` others). `letters` is the text without its
+  // spaces. Gives up on lists with too many (leaving out empty).
+  struct Finder {
+    WordList const* list;
+    std::string letters;
+    int counts[NSLOTS];
+    std::string entry;
+    std::vector<std::string>* out;
+    long work;
+  };
+  static const size_t kMaxFound = 3000;
+  static const long kMaxFindWork = 2000000;
+
+  static void FindWhole(Finder* f, uint32_t node, size_t at) {
+    const uint64_t mask = f->list->mask(node);
+    if (WordList::terminal(mask) && !f->entry.empty()) f->out->push_back(f->entry);
+    if (++f->work > kMaxFindWork || f->out->size() > kMaxFound) return;
+    if ((mask >> (NSLOTS - 1)) & 1) {
+      f->entry.push_back(' ');
+      FindWhole(f, f->list->child(node, NSLOTS - 1), at);
+      f->entry.pop_back();
+    }
+    if (at == f->letters.size()) return;
+    const int slot = SlotOf(f->letters[at]);
+    if (slot < 0 || !((mask >> slot) & 1)) return;
+    f->entry.push_back(f->letters[at]);
+    FindWhole(f, f->list->child(node, slot), at + 1);
+    f->entry.pop_back();
+  }
+
+  static void FindLoose(Finder* f, uint32_t node, int size, int spare) {
+    static const char kChars[] = "abcdefghijklmnopqrstuvwxyz0123456789 ";
+    const uint64_t mask = f->list->mask(node);
+    if (WordList::terminal(mask) && size >= LetterTree::kMinSize)
+      f->out->push_back(f->entry);
+    if (++f->work > kMaxFindWork || f->out->size() > kMaxFound) return;
+    for (uint64_t rem = mask & ALL_SLOTS; rem != 0; rem &= rem - 1) {
+      const int slot = __builtin_ctzll(rem);
+      const bool space = (slot == NSLOTS - 1);
+      const bool have = space || f->counts[slot] > 0;
+      if (!have && spare == 0) continue;
+      f->entry.push_back(kChars[slot]);
+      if (have && !space) --f->counts[slot];
+      FindLoose(f, f->list->child(node, slot), size + !space,
+                spare - !have);
+      if (have && !space) ++f->counts[slot];
+      f->entry.pop_back();
+    }
+  }
+
+  void FindEntries(ListUse const& use, std::string const& letters,
+                   std::vector<std::string>* out) {
+    Finder f;
+    f.list = lists[use.list].get();
+    f.letters = letters;
+    f.out = out;
+    f.work = 0;
+    if (!use.loose) {
+      for (size_t at = 0; at < letters.size(); ++at)
+        FindWhole(&f, f.list->root(false), at);
+    } else if (use.spare >= 0) {
+      memset(f.counts, 0, sizeof(f.counts));
+      for (char c : letters) if (SlotOf(c) >= 0) ++f.counts[SlotOf(c)];
+      FindLoose(&f, f.list->root(false), 0, use.spare);
+    }
+    if (f.work > kMaxFindWork || out->size() > kMaxFound) out->clear();
+    std::sort(out->begin(), out->end());
+    out->erase(std::unique(out->begin(), out->end()), out->end());
   }
 
   int LoadList(std::string const& name) {
@@ -912,7 +1214,7 @@ class LazyExprEngine {
     const int sound = SoundList(name);
     if (sound >= 0) return sound;
     if (sound == -2) return -1;
-    if (name.find(':') != std::string::npos) return ItemList(name);
+    if (name.find_first_of(":^") != std::string::npos) return ItemList(name);
     std::unique_ptr<WordList> list(new WordList);
     std::string why;
     if (!list->Open(list_dir + "/" + name + ".list", &why)) {
@@ -988,8 +1290,97 @@ class LazyExprEngine {
     return (uint32_t(n.kids[i / 2]) >> (16 * (i % 2))) & 0xFFFF;
   }
 
-  // A new anagram of the given parts (any order, possibly repeated).
-  Id NewPerm(std::vector<Id> parts) {
+  // An anagram can also have the letters of a word list's entry in it,
+  // "loose": anywhere among its other parts, rather than together as a part
+  // would be (<@@color>, an anagram of a color; <s@@color>, of a color and
+  // an s). The entry is whichever one has the letters: the state of the
+  // loose letters is how many of each have been used, and it goes on while
+  // some entry has those (see LetterTree). The state of an anagram with a
+  // loose list also has that (b, an id in loose_states). (One list only:
+  // the letters of an entry of each of two lists are so many, of so many
+  // kinds, that a search rarely gets to the end of a phrase.)
+  struct Loose {
+    int tree;   // the list's letters, in letter_trees
+    int spare;  // how many of the entry's letters are left out (-1: any)
+  };
+  struct LooseState {
+    int loose;
+    uint8_t used[LetterTree::kLetters];  // by slot
+    int total;
+    bool whole;     // it can end here
+    uint64_t more;  // slots of the letters that might come next (a superset)
+    int least;      // the fewest more it needs
+  };
+  std::vector<std::unique_ptr<LetterTree>> letter_trees;
+  std::unordered_map<int, int> list_trees;  // list -> its tree
+  std::vector<Loose> looses;
+  std::vector<LooseState> loose_states;
+  std::unordered_map<std::string, int> loose_state_ids;  // (-1: no entry)
+  std::vector<char> perm_spaced;  // per anagram: spaces go between loose letters
+
+  int NewLoose(int list, int spare) {
+    auto tree = list_trees.find(list);
+    if (tree == list_trees.end()) {
+      letter_trees.emplace_back(new LetterTree(*lists[list]));
+      tree = list_trees.emplace(list, letter_trees.size() - 1).first;
+    }
+    for (size_t i = 0; i < looses.size(); ++i)
+      if (looses[i].tree == tree->second && looses[i].spare == spare) return i;
+    looses.push_back(Loose{tree->second, spare});
+    return looses.size() - 1;
+  }
+
+  // The state of a loose list with these letters used, or -1 if no entry
+  // has them.
+  int LooseAt(int loose, const uint8_t* used, int total) {
+    std::string key((const char*) &loose, sizeof(loose));
+    key.append((const char*) used, LetterTree::kLetters);
+    auto known = loose_state_ids.find(key);
+    if (known != loose_state_ids.end()) return known->second;
+
+    const int spare = looses[loose].spare;
+    const LetterTree::Found found =
+        letter_trees[looses[loose].tree]->Find(used, total, std::max(spare, 0));
+    int id = -1;
+    if (found.some) {
+      LooseState state;
+      state.loose = loose;
+      memcpy(state.used, used, sizeof(state.used));
+      state.total = total;
+      state.whole = spare < 0 || found.whole;
+      state.more = found.more;
+      state.least = spare < 0 ? 0 : found.least;
+      id = loose_states.size();
+      loose_states.push_back(state);
+    }
+    loose_state_ids[key] = id;
+    return id;
+  }
+
+  int LooseStart(int loose) {
+    const uint8_t none[LetterTree::kLetters] = {0};
+    return LooseAt(loose, none, 0);
+  }
+
+  // The state after one more letter is used, or -1.
+  int LooseNext(int state, int slot) {
+    if (slot >= LetterTree::kLetters) return -1;
+    LooseState next = loose_states[state];
+    if (!((next.more >> slot) & 1)) return -1;
+    ++next.used[slot];
+    return LooseAt(next.loose, next.used, next.total + 1);
+  }
+
+  int NewPermDef(std::vector<Id> const& parts, bool spaced) {
+    perm_parts.push_back(parts);
+    perm_spaced.push_back(spaced);
+    return perm_parts.size() - 1;
+  }
+
+  // A new anagram of the given parts (any order, possibly repeated), and
+  // of loose letters (from NewLoose) if any. With spaced, spaces can go
+  // between those (as they can between unquoted parts).
+  Id NewPerm(std::vector<Id> parts, int loose = -1, bool spaced = false) {
     std::sort(parts.begin(), parts.end());
     std::vector<Id> unique;
     std::vector<int> counts;
@@ -1003,24 +1394,28 @@ class LazyExprEngine {
         counts.push_back(1);
       }
     }
-    perm_parts.push_back(unique);
-    return Perm(perm_parts.size() - 1, counts);
+    if (loose < 0) return Perm(NewPermDef(unique, false), counts);
+    const int start = LooseStart(loose);
+    if (start < 0) return EMPTY;
+    return Perm(NewPermDef(unique, spaced), counts, start);
   }
 
-  Id Perm(int def, std::vector<int> const& counts) {
+  Id Perm(int def, std::vector<int> const& counts, int loose = -1) {
     int total = 0, last = -1;
     for (size_t i = 0; i < counts.size(); ++i) {
       assert(counts[i] >= 0 && counts[i] <= 0xFFFF);
       total += counts[i];
       if (counts[i] > 0) last = i;
     }
-    if (total == 0) return EPS;
-    if (total == 1) return perm_parts[def][last];
+    if (loose < 0) {
+      if (total == 0) return EPS;
+      if (total == 1) return perm_parts[def][last];
+    }
 
     Node n = {};
     n.kind = K_PERM;
     n.a = def;
-    n.b = -1;
+    n.b = loose;
     n.kids.assign((counts.size() + 1) / 2, 0);
     for (size_t i = 0; i < counts.size(); ++i)
       n.kids[i / 2] |= Id(uint32_t(counts[i]) << (16 * (i % 2)));
@@ -1100,14 +1495,15 @@ class LazyExprEngine {
         } else {
           std::vector<Id> parts = perm_parts[def], rparts;
           for (Id part : parts) rparts.push_back(Reverse(part));
-          perm_parts.push_back(rparts);
-          new_def = perm_parts.size() - 1;
+          new_def = NewPermDef(rparts, perm_spaced[def]);
           reversed_perm[def] = new_def;
         }
         std::vector<int> counts;
         for (size_t i = 0; i < perm_parts[def].size(); ++i)
           counts.push_back(PermCount(nodes[n], i));
-        out = Perm(new_def, counts);
+        // (Loose letters are in any order, so backwards they're the same.)
+        const int loose = nodes[n].b;
+        out = Perm(new_def, counts, loose);
         break;
       }
     }
@@ -1154,6 +1550,8 @@ class LazyExprEngine {
           if (count > 0)
             out = std::min(kNever, out + count * MinLetters(parts[i], memo));
         }
+        if (nodes[n].b >= 0)
+          out = std::min(kNever, out + loose_states[nodes[n].b].least);
         break;
       }
     }
@@ -1325,28 +1723,30 @@ class LazyExprEngine {
         const size_t num = perm_parts[a].size();
         std::vector<int> counts;
         std::vector<std::vector<Pair>> dparts(num);
-        bool all_same = true;
+        bool all_same = true, any = false;
         for (size_t i = 0; i < num; ++i) {
           counts.push_back(PermCount(nodes[n], i));
           if (counts.back() == 0) continue;
+          any = true;
           Id part = perm_parts[a][i];
           dparts[i] = DerivePairs(part, slot);
           if (!(dparts[i].size() == 1 && dparts[i][0].vars == 0 &&
                 dparts[i][0].term == part))
             all_same = false;
         }
-        if (all_same) {  // as in Derive
-          out.push_back({0, n});
-          break;
-        }
-        for (size_t i = 0; i < num; ++i) {
+        all_same = all_same && any;
+        const int moved = b >= 0 ? LooseNext(b, slot) : -1;  // as in Derive
+        const bool spaced = b >= 0 && slot == NSLOTS - 1 && perm_spaced[a];
+        if (all_same || spaced) out.push_back({0, n});
+        for (size_t i = 0; i < num && !all_same; ++i) {
           if (dparts[i].empty()) continue;
           --counts[i];
-          Id rest = Perm(a, counts);
+          Id rest = Perm(a, counts, b);
           ++counts[i];
           for (Pair const& p : dparts[i])
             out.push_back({p.vars, Cat(p.term, rest)});
         }
+        if (moved >= 0) out.push_back({0, Perm(a, counts, moved)});
         break;
       }
 
@@ -1417,8 +1817,7 @@ class LazyExprEngine {
         } else {
           std::vector<Id> parts = perm_parts[a], bparts;
           for (Id part : parts) bparts.push_back(BindRec(part, v, slot, memo));
-          perm_parts.push_back(bparts);
-          def = perm_parts.size() - 1;
+          def = NewPermDef(bparts, perm_spaced[a]);
           bound_perm[key] = def;
         }
         std::vector<int> counts;
@@ -1427,7 +1826,7 @@ class LazyExprEngine {
           counts.push_back(PermCount(nodes[t], i));
           if (counts.back() > 0 && perm_parts[def][i] == EMPTY) out = EMPTY;
         }
-        if (out != EMPTY) out = Perm(def, counts);
+        if (out != EMPTY) out = Perm(def, counts, b);
         break;
       }
       default:
@@ -1540,32 +1939,38 @@ class LazyExprEngine {
         //   D(<p1..pn>) = OR_i D(pi) <p1..pn without pi>
         // (Parts that match empty and come before pi can equally well be
         // matched later, so they need no special treatment.)
-        const int def = nodes[n].a;
+        const int def = nodes[n].a, loose = nodes[n].b;
         const size_t num = perm_parts[def].size();
         std::vector<int> counts;
         std::vector<Id> dparts;
-        bool all_same = true;
+        bool all_same = true, any = false;
         for (size_t i = 0; i < num; ++i) {
           counts.push_back(PermCount(nodes[n], i));
           Id part = perm_parts[def][i];
           dparts.push_back(counts.back() > 0 ? Derive(part, slot) : EMPTY);
+          if (counts.back() > 0) any = true;
           if (counts.back() > 0 && dparts.back() != part) all_same = false;
         }
 
         // If c leaves every part unchanged (like a space in unquoted
         // parts, which allow spaces anywhere) it leaves the anagram unchanged.
-        if (all_same) {
-          out = n;
-          break;
-        }
+        all_same = all_same && any;
+
+        // With loose letters, c can also be one of them, before any of the
+        // parts that are left (or a space between them).
+        const int moved = loose >= 0 ? LooseNext(loose, slot) : -1;
+        const bool spaced =
+            loose >= 0 && slot == NSLOTS - 1 && perm_spaced[def];
 
         std::vector<Id> terms;
-        for (size_t i = 0; i < num; ++i) {
+        if (all_same || spaced) terms.push_back(n);
+        for (size_t i = 0; i < num && !all_same; ++i) {
           if (dparts[i] == EMPTY) continue;
           --counts[i];
-          terms.push_back(Cat(dparts[i], Perm(def, counts)));
+          terms.push_back(Cat(dparts[i], Perm(def, counts, loose)));
           ++counts[i];
         }
+        if (moved >= 0) terms.push_back(Perm(def, counts, moved));
         out = Or(terms);
         break;
       }
@@ -1746,13 +2151,23 @@ class LazyExprEngine {
       // pattern before the slash says where the spaces go.)
       ++p;
       std::vector<Id> parts;
-      ParsePieces(&p, &parts, quoted && pieces.empty());
-      if (parts.empty() || parts.size() > 0xFFFF) return NULL;
+      int loose = -1;
+      const bool tight = quoted && pieces.empty();
+      for (;;) {
+        Id part = EMPTY;
+        const bool list = (p[0] == '@' && p[1] == '@');
+        const char* n = list ? ParseLoose(p, !pieces.empty(), &loose)
+                             : ParsePiece(p, &part, tight);
+        if (n == NULL) break;
+        if (!list) parts.push_back(part);
+        p = n;
+      }
+      if ((parts.empty() && loose < 0) || parts.size() > 0xFFFF) return NULL;
       if (pieces.empty()) {
-        *out = NewPerm(parts);
+        *out = NewPerm(parts, loose, !tight);
       } else {
         for (Id& part : parts) part = Or(EPS, part);
-        *out = And(*out, Cat(space_star, NewPerm(parts)));
+        *out = And(*out, Cat(space_star, NewPerm(parts, loose, true)));
       }
     }
 
@@ -1935,16 +2350,9 @@ class LazyExprEngine {
       return p;
     } else if (*p == '@') {
       // A word list: one whole entry (which may have spaces of its own).
-      const char* q = p + 1;
-      while ((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9')) ++q;
-      if (q == p + 1) return NULL;
-      while (*q == ':') {  // @rhymes:word, @actor:american:male...
-        const char* arg = ++q;
-        while ((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9')) ++q;
-        if (q == arg) return NULL;
-      }
-      const int list = LoadList(std::string(p + 1, q));
-      if (list < 0) return NULL;
+      int list;
+      const char* q = ParseListName(p, &list);
+      if (q == NULL) return NULL;
       Id atom = Dict(list, lists[list]->root(false));
       if (!quoted) atom = Cat(space_star, Cat(atom, space_star));
       *out = atom;
@@ -2019,15 +2427,108 @@ class LazyExprEngine {
   const char* ParseAnagram(const char* p, Id* out, bool quoted) {
     if (p == NULL) return NULL;
     std::vector<Id> parts;
+    int loose = -1;
     while (*p != '>') {
+      if (p[0] == '@' && p[1] == '@') {
+        p = ParseLoose(p, false, &loose);
+        if (p == NULL) return NULL;
+        continue;
+      }
       Id part = EMPTY;
       p = ParsePiece(p, &part, quoted);
       if (p == NULL) return NULL;
       parts.push_back(part);
     }
     if (parts.size() > 0xFFFF) return NULL;
-    *out = NewPerm(parts);
+    *out = NewPerm(parts, loose, !quoted);
     return p;
+  }
+
+  // The name of a word list at p ("@name", with any ":qualifier"s, and
+  // "^500" for only the best known entries): loads the list, and returns
+  // where the name ends (or NULL). With best_known, a list without "^"
+  // whose best known entries can be told is cut down to that many.
+  const char* ParseListName(const char* p, int* list, int best_known = 0) {
+    const char* q = p + 1;
+    while ((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9')) ++q;
+    if (q == p + 1) return NULL;
+    const std::string category(p + 1, q);
+    while (*q == ':') {  // @rhymes:word, @actor:american:male...
+      const char* arg = ++q;
+      while ((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9')) ++q;
+      if (q == arg) return NULL;
+    }
+    std::string name(p + 1, q);
+    if (*q == '^') {
+      const char* arg = ++q;
+      if (!strncmp(q, "all", 3)) {
+        q += 3;  // (all of them: the name alone)
+      } else {
+        while (*q >= '0' && *q <= '9') ++q;
+        if (q == arg || q - arg > 8 || atoi(arg) == 0) return NULL;
+        name += "^" + std::string(arg, q);
+      }
+    } else if (best_known > 0 && HasFame(category)) {
+      name += "^" + std::to_string(best_known);
+    }
+    *list = LoadList(name);
+    if (*list < 0) return NULL;
+    auto swap = list_swaps.find(list_uses.size());
+    list_uses.push_back(ListUse{std::string(p, q), *list, false, 0});
+    if (swap != list_swaps.end()) *list = swap->second;
+    return q;
+  }
+
+  // A list in an anagram whose letters are loose (see NewPerm): "@@name",
+  // or "@@name-2" for all but two of an entry's letters. With `some`, any
+  // of its letters (the list after the slash in p/letters). Sets *loose
+  // (from NewLoose).
+  const char* ParseLoose(const char* p, bool some, int* loose) {
+    if (*loose >= 0) {
+      error = "an anagram can have the letters of one list (@@) only; "
+              "others can be whole entries in it (@name)";
+      return NULL;
+    }
+    int list;
+    const char* q = ParseListName(p + 1, &list, kLooseItems);
+    if (q == NULL) return NULL;
+    const std::string name(p, q);
+    int spare = some ? -1 : 0;
+    if (*q == '-' && q[1] >= '0' && q[1] <= '9') {
+      const long n = strtol(q + 1, (char**) &q, 10);
+      if (some || n < 1 || n > LetterTree::kMaxSize) {
+        error = some ? "after a slash, any of the letters of " + name +
+                       " can be left out already"
+                     : "the letters to leave out of " + name +
+                       " have to be 1 or more (and not too many)";
+        return NULL;
+      }
+      spare = n;
+    }
+    if (*q == '*' || *q == '+' || *q == '?' || (*q == '{' && !IsGroupStart(q))) {
+      error = name + " is the letters of one entry, which can't be optional "
+              "or repeated (a whole entry can: (" + name.substr(1) + ")" + *q + ")";
+      return NULL;
+    }
+    list_uses.back().loose = true;
+    list_uses.back().spare = spare;
+    if (lists[list]->entries() > kMaxLooseEntries) {
+      error = name + " has too many entries to anagram (" +
+              std::to_string(lists[list]->entries()) + "; the most is " +
+              std::to_string(kMaxLooseEntries) + ")";
+      if (HasFame(name.substr(2, name.find_first_of(":^-", 2) - 2)))
+        error += ": use fewer of the best known, like " +
+                 name.substr(0, name.find_first_of("^-")) + "^5000";
+      return NULL;
+    }
+    const int id = NewLoose(list, spare);
+    if (spare > 0 && LooseStart(id) < 0) {
+      error = "no entry of " + name + " has " + std::to_string(spare) +
+              " letters to leave out";
+      return NULL;
+    }
+    *loose = id;
+    return q;
   }
 
   static const char* ParseCharClass(const char* p, std::vector<char>* out) {
@@ -2075,6 +2576,8 @@ std::string const& LazyExprFilter::Error() const { return engine->error; }
 const char* LazyExprFilter::Parse(const char* expr, bool trailing_space) {
   pattern = EMPTY;
   engine->error.clear();
+  engine->list_uses.clear();
+  engine->group_expr.assign(engine->group_expr.size(), -1);
   const char* p = engine->ParseExpr(expr, &pattern, false);
   this->trailing_space = trailing_space;
   if (p != NULL && *p == '\0' && engine->nodes[pattern].has_group) {
@@ -2086,6 +2589,86 @@ const char* LazyExprFilter::Parse(const char* expr, bool trailing_space) {
   }
   SetReversed(false);
   return p;
+}
+
+std::vector<LazyExprFilter::Parts> LazyExprFilter::Explain(
+    const char* expr, std::string const& text, size_t most) {
+  std::vector<Parts> found;
+  auto matches = [&]() {
+    const char* p = Parse(expr, true);
+    if (p == NULL || *p != '\0') return false;
+    State state = start();
+    for (char c : text)
+      if (!has_transition(state, c, &state)) return false;
+    return has_transition(state, ' ', &state) && is_accepting(state);
+  };
+  engine->list_swaps.clear();
+  if (!matches() || engine->list_uses.empty()) return found;
+
+  // The entries each list could have given, then every way to choose one
+  // each that still matches (trying a list at a time, the others as they
+  // were, so most wrong entries are dropped before they multiply).
+  const std::vector<LazyExprEngine::ListUse> uses = engine->list_uses;
+  std::string letters;
+  for (char c : text) if (c != ' ') letters += c;
+  std::vector<std::vector<std::string>> entries(uses.size());
+  for (size_t i = 0; i < uses.size(); ++i)
+    engine->FindEntries(uses[i], letters, &entries[i]);
+
+  long tries = 0;
+  std::vector<size_t> chosen(uses.size(), 0);
+  std::vector<std::pair<int, Parts>> ranked;
+  size_t at = 0;
+  std::vector<size_t> next(uses.size() + 1, 0);
+  while (tries < 4000 && ranked.size() < 200) {
+    if (at == uses.size()) {
+      Parts parts;
+      int shortest = INT_MAX;
+      for (size_t i = 0; i < uses.size(); ++i) {
+        if (entries[i].empty()) continue;  // (a list that isn't explained)
+        std::string const& entry = entries[i][chosen[i]];
+        parts.emplace_back((uses[i].loose ? "@" : "") + uses[i].name, entry);
+        shortest = std::min<int>(shortest, entry.size());
+      }
+      if (!parts.empty()) ranked.emplace_back(-shortest, parts);
+      if (at == 0) break;
+      --at;
+      continue;
+    }
+    if (entries[at].empty() && next[at] == 0) {  // nothing to choose
+      next[at] = 1;
+      engine->list_swaps.erase(at);
+      ++at;
+      next[at] = 0;
+      continue;
+    }
+    bool went = false;
+    while (!entries[at].empty() && next[at] < entries[at].size() && tries < 4000) {
+      chosen[at] = next[at]++;
+      engine->list_swaps[at] = engine->EntryList(entries[at][chosen[at]]);
+      ++tries;
+      if (matches()) {
+        went = true;
+        break;
+      }
+    }
+    if (went) {
+      ++at;
+      next[at] = 0;
+    } else {
+      engine->list_swaps.erase(at);
+      if (at == 0) break;
+      --at;
+    }
+  }
+  engine->list_swaps.clear();
+
+  std::stable_sort(ranked.begin(), ranked.end(),
+                   [](std::pair<int, Parts> const& x,
+                      std::pair<int, Parts> const& y) { return x.first < y.first; });
+  for (size_t i = 0; i < ranked.size() && found.size() < most; ++i)
+    found.push_back(ranked[i].second);
+  return found;
 }
 
 void LazyExprFilter::SetReversed(bool reverse) {

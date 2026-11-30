@@ -250,7 +250,7 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
      source/make-lists.py --wiktionary kaikki.org-dictionary-English.jsonl.gz \
          --cmudict cmudict.dict lists-src
      source/make-itemdb.py --common-words lists-src/word.txt \
-         wikidata-items.tsv itemdb-src
+         --qrank qrank.csv.gz wikidata-items.tsv itemdb-src
      mkdir -p lists
      cp lists-src/pron.txt lists-src/lookup-wikt.tsv itemdb-src/itemdb.bin \
         itemdb-src/qualifiers.tsv itemdb-src/categories.tsv itemdb-src/lookup.tsv lists/
@@ -259,6 +259,14 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
          build/make-list lists/${name%.txt}.list
      done
      ```
+
+   `qrank.csv.gz` is [QRank](https://qrank.toolforge.org/)'s page views
+   of every Wikidata item (`wget
+   https://qrank.toolforge.org/download/qrank.csv.gz`), which with the
+   number of Wikipedias that cover an item says how well known it is, for
+   `@film^100` (the 100 best known) and for anagrams of an entry
+   (`<@@film>`, which use the best known 500). Without `--qrank` it's the
+   number of Wikipedias alone.
 
    `itemdb.bin` is what qualified lists are made from, `lookup*.tsv` and
    `categories.tsv` are for the web page (what a result is, and the list
