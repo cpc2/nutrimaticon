@@ -21,7 +21,9 @@ Categories are the curated ones below plus every class with at least
 --min-class items (counting items with articles in two Wikipedias), named by
 their English label ("pokemonspecies" too, though @pokemon is curated). An
 item is in a category if it's an instance of the class or of a subclass of
-it (a few levels down), or for occupations if it has that occupation.
+it (a few levels down), or for occupations if it has that occupation; a
+few lists also go by position held (@pope), genre (@opera) or have the
+kinds of their thing (@vegetable has carrot, a subclass of vegetable).
 
 Qualifiers are words for facts: countries (by name or demonym: "american"
 for citizenship, country or country of origin), genders, decades ("1990s"
@@ -90,7 +92,8 @@ CLASSES = {
     "pokemon": ["Q3966183"], "dogbreed": ["Q39367"], "catbreed": ["Q43577"],
     "horsebreed": ["Q1160573"], "cocktail": ["Q134768"], "cheese": ["Q10943"],
     "dish": ["Q746549"], "beer": ["Q44"], "wine": ["Q282"],
-    "musical": ["Q2743"], "opera": ["Q1344"], "ballet": ["Q1584125"],
+    # (Most stage works are "dramatico-musical works" with a genre: see GENRES.)
+    "musical": ["Q2743"], "opera": ["Q1344"], "ballet": ["Q58483088"],
     "play": ["Q25379"], "poem": ["Q5185279"], "novel": ["Q8261"],
     "comic": ["Q1004", "Q14406742"], "manga": ["Q8274"], "anime": ["Q63952888", "Q1107"],
     "podcast": ["Q24634210"], "website": ["Q35127"], "app": ["Q620615"],
@@ -123,7 +126,8 @@ CLASSES = {
     "politicalparty": ["Q7278"], "sportsleague": ["Q623109"],
     "footballclub": ["Q476028"], "basketballteam": ["Q13393265"],
     "baseballteam": ["Q13027888"], "hockeyteam": ["Q4498974"],
-    "racehorse": ["Q10855242"], "tree": ["Q10884"], "flower": ["Q506"],
+    # (Famous horses are instances of "horse"; no item is a "racehorse".)
+    "racehorse": ["Q726"], "tree": ["Q10884"], "flower": ["Q506"],
     "fruit": ["Q3314483"], "vegetable": ["Q11004"], "spice": ["Q42527"],
     "herb": ["Q207123"], "drink": ["Q40050"], "liqueur": ["Q178780"],
     "pasta": ["Q178"], "bread": ["Q7802"], "dessert": ["Q182940"],
@@ -135,8 +139,8 @@ CLASSES = {
     "doll": ["Q168658"], "weapon": ["Q728"], "firearm": ["Q12796"],
     "tank": ["Q12876"], "cryptocurrency": ["Q13479982"], "operatingsystem": ["Q9135"],
     "software": ["Q7397"], "computer": ["Q68"], "videogameconsole": ["Q8076"],
-    "dynasty": ["Q164950"], "empire": ["Q48349"], "monarch": ["Q116"],
-    "pope": ["Q19546"], "saint": ["Q43115"], "ancientcity": ["Q15661340"],
+    "dynasty": ["Q164950"], "empire": ["Q48349"],
+    "saint": ["Q43115"], "ancientcity": ["Q15661340"],
     "archaeologicalsite": ["Q839954"],
     "rollercoaster": ["Q204832"], "themepark": ["Q2416723"],
     "superhero": ["Q188784"], "tvcharacter": ["Q15773317"],
@@ -158,7 +162,7 @@ OCCUPATIONS = {
     "inventor": ["Q205375"], "engineer": ["Q81096"], "economist": ["Q188094"],
     "historian": ["Q201788"], "lawyer": ["Q40348"], "judge": ["Q16533"],
     "physician": ["Q39631"], "nurse": ["Q186360"], "soldier": ["Q4991371"],
-    "explorer": ["Q11900058"], "monarchperson": ["Q116"], "businessperson": ["Q43845"],
+    "explorer": ["Q11900058"], "monarch": ["Q116"], "businessperson": ["Q43845"],
     "entrepreneur": ["Q131524"], "basketballplayer": ["Q3665646"],
     "baseballplayer": ["Q10871364"], "tennisplayer": ["Q10833314"],
     "golfer": ["Q11303721"], "boxer": ["Q11338576"], "wrestler": ["Q13474373"],
@@ -171,13 +175,83 @@ OCCUPATIONS = {
     "criminal": ["Q2159907"], "priest": ["Q42603"],
     "monk": ["Q733786"], "nun": ["Q191808"],
 }
+# People in a list by a position they held (P39, or a more specific one).
+# (Other countries' leaders are qualifiers: @primeminister:canadian.)
+POSITIONS = {
+    "pope": ["Q19546"], "president": ["Q30461"], "primeminister": ["Q14212"],
+    "uspresident": ["Q11696"], "usvicepresident": ["Q11699"],
+    "ussenator": ["Q4416090"], "ussecretaryofstate": ["Q14213"],
+    "ukprimeminister": ["Q14211"], "germanchancellor": ["Q4970706"],
+    "unsecretarygeneral": ["Q81066"], "romanemperor": ["Q842606"],
+    "pharaoh": ["Q37110"],
+}
+# Class lists that also take people (or characters) with an occupation.
+EXTRA_OCCUPATIONS = {"superhero": ["Q188784"]}
+# Stage works by genre (P136): La traviata is a "dramatico-musical work"
+# whose genre is opera.
+GENRES = {"opera": ["Q1344"], "musical": ["Q2743"], "ballet": ["Q41425"]}
+STAGE_WORKS = ["Q58483083", "Q25379"]  # dramatico-musical work, play
+# Lists whose things are mostly kinds (subclasses) rather than instances:
+# Wikidata has carrot as a subclass of vegetable, the waltz as a subclass of
+# ballroom dance and the femur as a subclass of long bone, so these lists
+# have the classes under theirs too. (Not where those are mostly odd, as
+# for bread, which has butter and hamburger, or organ, which has banana.)
+KINDS = {
+    "aminoacid", "bone", "muscle", "liqueur", "spice", "vegetable", "fruit",
+    "sauce", "soup", "candy", "cocktail", "cheese", "beer", "wine", "pasta",
+    "dessert", "dance", "gemstone", "mineral", "videogameconsole", "tank",
+    "firearm", "sport", "olympicsport", "cardgame", "boardgame", "chessopening",
+    "programminglanguage", "operatingsystem", "currency", "color", "deity",
+    "greekdeity", "mythcreature", "disease", "protein", "letter", "font",
+}
 # Lists of direct instances only (subclasses of these reach odd places).
-DIRECT = {"country"}
+DIRECT = {"country", "racehorse"}
 # Items need Wikipedia articles in this many languages (default 2).
 MIN_SITELINKS = {name: 1 for name in (
     "country", "city", "element", "language", "deity", "constellation",
     "pokemon", "dogbreed", "catbreed", "cocktail", "cheese", "usstate",
-    "aminoacid", "planet", "chessopening")}
+    "aminoacid", "planet", "chessopening", "racehorse", "pope", "romanemperor",
+    "pharaoh", "uspresident", "usvicepresident", "ukprimeminister")}
+
+# Big classes that aren't lists after all. Wikimedia's own pages, classes of
+# classes and abstractions ("occurrence", "aspect of history"):
+NOT_LISTS = re.compile(r"^(wikimedia|typeof|classof|grouporclassof|groupof|aspect|"
+                       r"listof|listsof|firstorder|secondorder|metaclass)|"
+                       r"(ofanarea|bycountryorregion|inageographicregion)$")
+ABSTRACT = set("""
+    occurrence system groupofhumans product document process activity
+    humanactivity economicactivity plan name concept productcategory position
+    collection term phenomenon physicalphenomenon role list
+    classificationscheme versioneditionortranslation quality method rule
+    service formerentity timeline chronicle text policy project technique
+    material incident meeting specializedterm legaltermorlegalconcept
+    mathematicalconcept physicalquantity title bibliography catalog
+    filmography discography proposedentity proposal abandonedentity area
+    division order theory function formula principle hypothesis word synonym
+    article technology culture tradition point fieldofwork mixture gap
+    culturaldepiction administrativeterritorialentitytype weapontype
+    watercrafttype softwarecategory structuralclassofchemicalentities
+    """.split())
+# And the local government units and settlements of single countries
+# (@villageofpoland, @kecamatan, @townshipofiowa): any class under these,
+# but for KEEP_PLACES. (@city, @town, @village... are curated.)
+PLACE_ROOTS = ["Q56061", "Q486972"]  # administrative territorial entity, human settlement
+KEEP_PLACES = set("""
+    comuneofitaly communeoffrance departmentoffrance provinceofitaly
+    areaoflondon ghosttown skiresort seasideresort spatown markettown
+    kibbutz polis romancity hanseaticcity portcity concentrationcamp
+    naziconcentrationcamp hillfort castrum citadel convent
+    easternorthodoxmonastery cistercianmonastery benedictineabbey
+    carthusianmonastery monasteryruins priory historicalregion protectedarea
+    naturereserve naturepark statepark biospherereserve wildliferefuge
+    nationalwildliferefuge remarkabletree militaryinstallation fortification
+    fort fortress militarybase airbase navalbase barracks castleruin
+    japanesecastle motteandbaileycastle towerhouse fortifiedtower citywalls
+    defensivewall citygate watchtower observationtower kingdom duchy
+    principality princelystate countship barony realm colony romanprovince
+    wineproducingregion americanviticulturalarea diocese titularsee
+    militaryacademy disputedterritory
+    """.split())
 
 # Facts used as qualifiers, and how their values are named.
 ITEM_FACTS = ["P31", "P106", "P27", "P21", "P17", "P495", "P131", "P136", "P1080",
@@ -317,13 +391,17 @@ def main():
         categories[name] = (classes, False, MIN_SITELINKS.get(name, 2))
     for name, roots in OCCUPATIONS.items():
         categories[name] = (descendants(children, roots), True, MIN_SITELINKS.get(name, 2))
+    for name in POSITIONS:
+        categories[name] = (set(), False, MIN_SITELINKS.get(name, 2))
+    curated = list(CLASSES.items()) + list(OCCUPATIONS.items()) + list(POSITIONS.items())
     # (Classes the curated lists start from aren't listed again by label.)
-    curated_roots = {r for roots in list(CLASSES.values()) + list(OCCUPATIONS.values())
-                     for r in roots}
+    curated_roots = {r for _, roots in curated for r in roots}
     auto = set()
     labels = {}  # (for categories.tsv, to check the curated ids)
-    for name, roots in list(CLASSES.items()) + list(OCCUPATIONS.items()):
+    for name, roots in curated:
         labels[name] = " / ".join((value_names.get(qnum(r)) or ["?"])[0] for r in roots)
+    places = descendants(children, PLACE_ROOTS, max_depth=8, max_size=10 ** 8)
+    pruned = []
     for c, k in counts.most_common():
         if k < args.min_class:
             break
@@ -336,15 +414,35 @@ def main():
         name = squash(names[0])
         if not name or not name.isalnum() or name in categories or len(name) > 40:
             continue
+        if NOT_LISTS.search(name) or name in ABSTRACT or (c in places and name not in KEEP_PLACES):
+            pruned.append(name)
+            continue
         categories[name] = (descendants(children, [c], max_depth=3, max_size=5000), False, 2)
         labels[name] = names[0]
         auto.add(name)
-    log("%d categories (%d curated)" % (len(categories), len(CLASSES) + len(OCCUPATIONS)))
+    log("%d categories (%d curated), %d classes left out" % (
+        len(categories), len(curated), len(pruned)))
     by_class = collections.defaultdict(list)
     by_job = collections.defaultdict(list)
     for name, (classes, job, _) in categories.items():
         for c in classes:
             (by_job if job else by_class)[c].append(name)
+    for name, roots in EXTRA_OCCUPATIONS.items():
+        for c in descendants(children, roots):
+            by_job[c].append(name)
+    by_position = collections.defaultdict(list)  # P39 value -> lists
+    for name, roots in POSITIONS.items():
+        for c in descendants(children, roots):
+            by_position[c].append(name)
+    by_genre = collections.defaultdict(list)  # P136 value -> lists
+    for name, roots in GENRES.items():
+        for c in descendants(children, roots):
+            by_genre[c].append(name)
+    stage_works = descendants(children, STAGE_WORKS)
+    by_kind = collections.defaultdict(list)  # class -> lists it's a kind for
+    for name in KINDS:
+        for c in categories[name][0] - set(CLASSES[name]):
+            by_kind[c].append(name)
 
     # Qualifiers: words -> fact keys ("P27:Q30", "y:1990s", ...).
     qualifiers = collections.defaultdict(set)
@@ -412,6 +510,12 @@ def main():
                 cats.update(by_class.get(c, ()))
             for c in facts.get("P106", ()):
                 cats.update(by_job.get(c, ()))
+            for c in facts.get("P39", ()):
+                cats.update(by_position.get(c, ()))
+            if any(c in stage_works for c in facts.get("P31", ())):
+                for c in facts.get("P136", ()):
+                    cats.update(by_genre.get(c, ()))
+            cats.update(by_kind.get(qid, ()))
             cats = {c for c in cats if sitelinks >= categories[c][2]}
             # Lookup: every name of every item, with its categories.
             cat_text = ",".join(sorted(cats))

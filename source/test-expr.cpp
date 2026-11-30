@@ -672,9 +672,9 @@ int main(int argc, char *argv[]) {
   TestParseFails("=ab={X:a}{X}");     // with pattern words
   TestParseFails("{X:{Y:a}}{X}{Y}");  // a group inside a group
 
-  // Lists made from pronunciations (pron.txt).
+  // Lists made from pronunciations (pron.dict).
   {
-    FILE* fp = fopen("pron.txt", "w");
+    FILE* fp = fopen("pron.dict", "w");
     fputs("cat K AE1 T\nhat HH AE1 T\ndog D AO1 G\nknight N AY1 T\n"
           "night N AY1 T\ndot D AA1 T\nkitten K IH1 T AH0 N\n", fp);
     fclose(fp);
@@ -692,11 +692,11 @@ int main(int argc, char *argv[]) {
   TestIndex(
       "\"@syl:2\"|\"@syl:1\"&d_* ",
       "kitten ",
-      "kit ");  // not in pron.txt
+      "kit ");  // not in pron.dict
 
   TestParseFails("@rhymes:qqq");  // no pronunciation
   TestParseFails("@foo:bar");
-  remove("pron.txt");
+  remove("pron.dict");
 
   TestParseFails("@nosuchlist");
   TestParseFails("@");

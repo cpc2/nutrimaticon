@@ -87,9 +87,20 @@ form { position: relative; }
 #tags div { padding: 2px 6px; cursor: pointer; white-space: nowrap; }
 #tags div.sel { background: Highlight; color: HighlightText; }
 #tags small { opacity: 0.7; }
+#suggest textarea { width: min(36em, 100%%); box-sizing: border-box; }
+#suggest .hp { display: none; }
 @media (max-width: 600px) {
   body.results { height: auto; display: block; }
   #results { display: block; overflow: visible; }
+  /* (one result per line, only as wide as its text, so the "?" button
+     goes by the text instead of at the screen's edge) */
+  .r { width: fit-content; max-width: 100%%; }
+  /* (and long ones wrap: one wider than the screen makes the phone zoom
+     the whole page out, which shrinks everything, the button too) */
+  .r { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (pointer: coarse) {
+  #infobtn { font-size: 1em; line-height: 1.9; padding: 0 0.8em; }
 }
 </style>
 <script>
@@ -264,20 +275,23 @@ document.addEventListener("DOMContentLoaded", function () {
   infoBtn.hidden = true; infoBox.id = "info"; infoBox.hidden = true;
   document.body.appendChild(infoBtn); document.body.appendChild(infoBox);
   var infoFor = null;
-  function place(el, r, below) {
+  function place(el, r, below) {  // (el must be showing, to measure it)
     var b = r.getBoundingClientRect();
-    el.style.left = (window.scrollX + (below ? b.left : b.right + 2)) + "px";
+    var left = below ? b.left : b.right + 2;
+    // Kept on the screen: a long result can reach its right edge.
+    var room = document.documentElement.clientWidth - el.offsetWidth - 4;
+    el.style.left = (window.scrollX + Math.max(0, Math.min(left, room))) + "px";
     el.style.top = (window.scrollY + (below ? b.bottom + 2 : b.top)) + "px";
   }
   results.addEventListener("mouseover", function (e) {
     var r = e.target.closest(".r");
     if (!r) return;
-    infoFor = r; place(infoBtn, r, false); infoBtn.hidden = false;
+    infoFor = r; infoBtn.hidden = false; place(infoBtn, r, false);
   });
   results.addEventListener("scroll", function () { infoBtn.hidden = true; });
   function showInfo(r) {
     infoBox.innerHTML = "<small>looking up&hellip;</small>";
-    place(infoBox, r, true); infoBox.hidden = false;
+    infoBox.hidden = false; place(infoBox, r, true);
     var query = new URLSearchParams(location.search).get("q") || "";
     fetch("/info.json?t=" + encodeURIComponent(r.textContent) +
           "&q=" + encodeURIComponent(query))
@@ -335,6 +349,7 @@ document.addEventListener("DOMContentLoaded", function () {
             infoBox.appendChild(p);
           });
         });
+        place(infoBox, r, true);  // (it's wider now)
       }, function () { infoBox.innerHTML = "<small>lookup failed</small>"; });
   }
   infoBtn.addEventListener("click", function (e) {
@@ -386,6 +401,25 @@ HOME_INTRO = """<p><em>Not like tea at all.</em></p>
 <p>Matches patterns against a dictionary of words and phrases
 mined from Wikipedia.  Text is normalized to lowercase letters,
 numbers and spaces.  More common results are returned first.</p>
+"""
+
+# The suggestions box on the home page (see Handler.suggest). The hidden
+# "url" field is for bots, which fill in every field.
+SUGGEST_FORM = """<h3>Suggestions</h3>
+<form id="suggest" action="/suggest" method="post">
+<p>A list we should have, a feature you'd like, something that's wrong?<br>
+<textarea name="text" rows="3" maxlength="2000" required></textarea><br>
+<input type="text" name="contact" size="30" maxlength="200"
+ placeholder="your name or email (optional)">
+<input class="hp" type="text" name="url" tabindex="-1" autocomplete="off">
+<input type="submit" value="Send"></p>
+</form>
+"""
+
+SUGGEST_DONE = """<body>
+<p>%(message)s</p>
+<p><a href="/">Back to the search</a></p>
+</body></html>
 """
 
 HOME_END = """
@@ -468,6 +502,19 @@ LIST_INFO = [
     ("pron", "pronouns"), ("prep", "prepositions"), ("conj", "conjunctions"),
     ("det", "determiners"), ("intj", "interjections"), ("num", "numbers"),
   ]),
+  ("Kinds of words (from Wiktionary)", [
+    ("common", "the 30,000 most used words"), ("abbreviation", "abbreviations"),
+    ("initialism", "initialisms"), ("acronym", "acronyms"), ("slang", "slang"),
+    ("informal", "informal"), ("archaic", "archaic"), ("obsolete", "obsolete"),
+    ("british", "British English"), ("american", "American English"),
+  ]),
+  ("Short exact lists", [
+    ("month", "months"), ("day", "days of the week"), ("planet", "the eight planets"),
+    ("zodiacsign", "zodiac signs"), ("natoalphabet", "NATO alphabet"),
+    ("greekletter", "Greek letters"), ("number", "numbers in words"),
+    ("romannumeral", "I to MMMCMXCIX"), ("chesspiece", "chess pieces"),
+    ("majorarcana", "tarot major arcana"),
+  ]),
   ("Things (from Wikidata: names and aliases)", [
     ("wikidata", "anything with a Wikidata item (and articles in 2+ Wikipedias)"),
     ("person", "people"), ("character", "fictional characters"),
@@ -489,6 +536,12 @@ LIST_INFO = [
     ("footballer", "footballers"), ("comedian", "comedians"),
     ("director", "film directors"),
   ]),
+  ("People by position (from Wikidata)", [
+    ("uspresident", "US presidents"), ("ukprimeminister", "UK prime ministers"),
+    ("primeminister", "prime ministers"), ("president", "presidents"),
+    ("pope", "popes"), ("monarch", "monarchs"), ("romanemperor", "Roman emperors"),
+    ("pharaoh", "pharaohs"),
+  ]),
 ]
 
 EDITIONS = [
@@ -506,7 +559,7 @@ def syntax_list():
   return "<ul>\n%s</ul>\n" % rows
 
 
-# Lists made on the fly from the pronunciation dictionary (pron.txt).
+# Lists made on the fly from the pronunciation dictionary (pron.dict).
 SOUND_TAGS = [
   ("rhymes:", "words that rhyme with a word: @rhymes:orange"),
   ("sounds:", "words that sound the same: @sounds:knight"),
@@ -529,7 +582,7 @@ def tag_list():
     return _tags_cache[1]
   names = available_lists()
   tags = [[n, d] for _, entries in LIST_INFO for n, d in entries if n in names]
-  if os.path.exists(os.path.join(lists_dir, "pron.txt")):
+  if any(os.path.exists(os.path.join(lists_dir, f)) for f in ("pron.dict", "pron.txt")):
     tags += [list(t) for t in SOUND_TAGS]
   done = {t[0] for t in tags}
   extra = []
@@ -754,6 +807,8 @@ def lists_section():
 def home_page():
   out = [HEAD % {"title": "Nutrimaxxer"}, "<body>\n"]
   out.append(HOME_INTRO % {"form": FORM % {"query": "", "autofocus": " autofocus"}})
+  if Handler.config.suggestions:
+    out.append(SUGGEST_FORM)
   out.append("<h3>Syntax</h3>\n" + syntax_list())
   out.append("<h3>Examples</h3>\n<ul>\n")
   for query, text in EXAMPLES:
@@ -790,9 +845,71 @@ def search_link(query, **params):
   return "/?" + urllib.parse.urlencode(dict(q=query, **params))
 
 
+# Suggestions are appended to a file, one JSON object per line ({"time",
+# "text", "contact"}; addresses aren't kept). A visitor can send a few per
+# ten minutes, and the file stops growing at a few megabytes.
+SUGGEST_PER_VISITOR = 5
+SUGGEST_WINDOW = 600
+SUGGEST_MAX_BYTES = 5 * 1024 * 1024
+_suggest_lock = threading.Lock()
+_suggest_times = {}  # visitor address -> times of their recent suggestions
+
+
+def clean_text(text, limit, one_line=False):
+  text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text.replace("\r\n", "\n"))
+  if one_line:
+    text = " ".join(text.split())
+  return text.strip()[:limit]
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
   server_version = "Nutrimaxxer"
   config = None  # set in main()
+
+  def do_POST(self):
+    if urllib.parse.urlsplit(self.path).path != "/suggest" or not self.config.suggestions:
+      return self.send_error(404)
+    try:
+      length = int(self.headers.get("Content-Length", ""))
+    except ValueError:
+      return self.send_error(411)
+    if not 0 < length <= 16384:
+      return self.send_error(413)
+    form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+    text = clean_text(form.get("text", [""])[0], 2000)
+    contact = clean_text(form.get("contact", [""])[0], 200, one_line=True)
+    page = lambda message, status=200: self.send_text(
+        HEAD % {"title": "Suggestions - Nutrimaxxer"} + SUGGEST_DONE % {"message": message},
+        status)
+    if not text:
+      return page("The suggestion was empty.", 400)
+    if form.get("url", [""])[0]:  # (only bots fill in the hidden field)
+      return page("Thanks! Your suggestion was sent.")
+    # (Behind Cloudflare every request comes from the tunnel's address.)
+    visitor = self.headers.get("CF-Connecting-IP") or self.client_address[0]
+    now = time.time()
+    line = json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "text": text,
+                       "contact": contact}, ensure_ascii=False) + "\n"
+    with _suggest_lock:
+      for v in [v for v, ts in _suggest_times.items() if ts[-1] < now - SUGGEST_WINDOW]:
+        del _suggest_times[v]
+      recent = [t for t in _suggest_times.get(visitor, []) if t >= now - SUGGEST_WINDOW]
+      if len(recent) >= SUGGEST_PER_VISITOR:
+        return page("That's a lot of suggestions at once; please try again in a few minutes.",
+                    429)
+      try:
+        size = os.path.getsize(self.config.suggestions)
+      except OSError:
+        size = 0
+      if size + len(line) > SUGGEST_MAX_BYTES:
+        return page("Sorry, the suggestions box is full.", 503)
+      try:
+        with open(self.config.suggestions, "a", encoding="utf-8") as f:
+          f.write(line)
+      except OSError:
+        return page("Sorry, the suggestion couldn't be saved.", 500)
+      _suggest_times[visitor] = recent + [now]
+    page("Thanks! Your suggestion was sent.")
 
   def handle(self):
     self.server.activity(+1)
@@ -982,6 +1099,10 @@ def main():
   parser.add_argument("--idle-exit", type=int, default=0, metavar="SECONDS",
                       help="exit after this long without requests (for systemd "
                            "socket activation, which starts it again on demand)")
+  parser.add_argument("--suggestions", metavar="FILE",
+                      help="where the home page's suggestions box saves what "
+                           "people send (default suggestions.jsonl next to the "
+                           "index; \"none\" for no suggestions box)")
   parser.add_argument("--quiet", action="store_true", help="don't log requests")
   config = parser.parse_args()
   if not config.find_expr or not config.index:
@@ -990,6 +1111,11 @@ def main():
   for path in (config.find_expr, config.index):
     if not os.path.isfile(path):
       parser.error("not found: %s" % path)
+  if config.suggestions is None:
+    config.suggestions = os.path.join(os.path.dirname(os.path.abspath(config.index)),
+                                      "suggestions.jsonl")
+  elif config.suggestions.lower() == "none":
+    config.suggestions = None
 
   def limit_child():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)

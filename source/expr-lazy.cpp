@@ -906,16 +906,18 @@ class LazyExprEngine {
   std::unordered_map<std::string, int> list_ids;
   std::string error;  // why parsing failed, if it wasn't a syntax error
 
-  // Pronunciations (pron.txt in the list directory: "word PH ON EMES" with
+  // Pronunciations (pron.dict in the list directory: "word PH ON EMES" with
   // stress digits on vowels, from the CMU Pronouncing Dictionary), loaded
-  // when a pattern first uses @rhymes:, @sounds: or @syl:.
+  // when a pattern first uses @rhymes:, @sounds: or @syl:. (It used to be
+  // pron.txt, which is still read, but that's also the text of @pron.)
   std::vector<std::pair<std::string, std::vector<std::string>>> prons;
   bool prons_loaded = false;
 
   bool LoadProns() {
     if (prons_loaded) return !prons.empty();
     prons_loaded = true;
-    FILE* fp = fopen((list_dir + "/pron.txt").c_str(), "r");
+    FILE* fp = fopen((list_dir + "/pron.dict").c_str(), "r");
+    if (fp == NULL) fp = fopen((list_dir + "/pron.txt").c_str(), "r");
     if (fp == NULL) return false;
     char* line = NULL;
     size_t alloc = 0;
@@ -974,7 +976,7 @@ class LazyExprEngine {
     const std::string kind = name.substr(0, colon), arg = name.substr(colon + 1);
     if (kind != "rhymes" && kind != "sounds" && kind != "syl") return -1;
     if (!LoadProns()) {
-      error = "no pronunciations for @" + kind + ": (pron.txt is missing)";
+      error = "no pronunciations for @" + kind + ": (pron.dict is missing)";
       return -2;
     }
     std::vector<std::vector<uint8_t>> entries;

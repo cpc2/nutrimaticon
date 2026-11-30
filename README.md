@@ -232,9 +232,16 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
 1. Download the English Wiktionary extract from
    [kaikki.org](https://kaikki.org/dictionary/English/) (about 530 MB) for the
    word types (`@noun`, `@verb`, `@adj`, `@word`, ...) and Wiktionary's
-   topical categories (`@birds`, `@cheeses`, ...), and optionally the
+   topical categories (`@bird`, `@cheese`, ...), and optionally the
    [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict)
-   (`cmudict.dict`) for `@rhymes:`, `@sounds:` and `@syl:`.
+   (`cmudict.dict`) for `@rhymes:`, `@sounds:` and `@syl:`. Words are filed
+   in Wiktionary's most specific category ("robin" in "Muscicapids"), so
+   also fetch its category tree, for `@bird` to have the words of its
+   subcategories (about 30 small pages from the Wiktionary API):
+
+     ```
+     source/fetch-wiktionary-topics.py > wiktionary-topics.tsv
+     ```
 
 2. For the categories of things (`@film`, `@pokemon`, `@actor`, hundreds
    more) and their qualifiers (`@actor:american:male`), extract the items
@@ -244,20 +251,23 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
      zcat latest-all.json.gz | build/extract-wikidata -i > wikidata-items.tsv
      ```
 
-3. Write the entries as text, then build the list files:
+3. Write the entries as text, then build the list files. `@common` (the
+   30,000 dictionary words used most) is counted from the index:
 
      ```
+     build/dump-index -w 2000 wiki.index > word-counts.txt
      source/make-lists.py --wiktionary kaikki.org-dictionary-English.jsonl.gz \
-         --cmudict cmudict.dict lists-src
+         --topics wiktionary-topics.tsv --cmudict cmudict.dict \
+         --word-counts word-counts.txt lists-src
      source/make-itemdb.py --common-words lists-src/word.txt \
          --qrank qrank.csv.gz wikidata-items.tsv itemdb-src
      mkdir -p lists
-     cp lists-src/pron.txt lists-src/lookup-wikt.tsv itemdb-src/itemdb.bin \
+     cp lists-src/pron.dict lists-src/lookup-wikt.tsv itemdb-src/itemdb.bin \
         itemdb-src/qualifiers.tsv itemdb-src/categories.tsv itemdb-src/lookup.tsv lists/
-     for name in $(ls lists-src/*.txt itemdb-src/lists/*.txt | xargs -n1 basename | sort -u); do
-       cat lists-src/$name itemdb-src/lists/$name 2>/dev/null |
-         build/make-list lists/${name%.txt}.list
-     done
+     source/combine-lists.py lists-src itemdb-src/lists > lists.tsv
+     while IFS=$'\t' read -r name a b; do
+       cat "$a" ${b:+"$b"} | build/make-list lists/$name.list
+     done < lists.tsv
      ```
 
    `qrank.csv.gz` is [QRank](https://qrank.toolforge.org/)'s page views
