@@ -12,9 +12,11 @@
 import argparse
 import html
 import http.server
+import json
 import math
 import mimetypes
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -58,12 +60,31 @@ body.results { box-sizing: border-box; height: 100vh; margin: 0;
 #status a { color: LinkText; }
 details { margin-bottom: 6px; }
 details ul { margin: 4px 0; }
-#results { flex: 1; min-height: 0; display: flex; flex-direction: column;
-  flex-wrap: wrap; align-content: flex-start; column-gap: 2.5em;
+#results { flex: 1; min-height: 0; display: flex; flex-wrap: wrap;
+  align-items: baseline; align-content: flex-start; gap: 0.1em 1.4em;
+  overflow-y: auto; }
+#results.cols { flex-direction: column; align-items: flex-start; gap: 0 2.5em;
   overflow-x: auto; overflow-y: hidden; }
+#layout { font-size: 0.85em; }
+#infobtn { position: absolute; z-index: 5; font-size: 0.8em; cursor: pointer;
+  padding: 0 4px; border: 1px solid GrayText; border-radius: 8px;
+  background: Canvas; color: CanvasText; }
+#info { position: absolute; z-index: 20; max-width: min(36em, 90vw);
+  max-height: 60vh; overflow-y: auto; background: Canvas; color: CanvasText;
+  border: 1px solid GrayText; padding: 6px 10px; font-size: 0.9em; }
+#info h4 { margin: 6px 0 2px 0; }
+#info p { margin: 2px 0; }
+#info small { opacity: 0.75; }
 .r { white-space: nowrap; cursor: copy; line-height: 1.25; }
 .r.copied { background: Highlight; color: HighlightText; }
 #end { white-space: nowrap; margin-top: 0.5em; }
+form { position: relative; }
+#tags { position: absolute; z-index: 10; left: 0; background: Canvas;
+  color: CanvasText; border: 1px solid GrayText; max-height: 50vh;
+  overflow-y: auto; font-size: 0.9em; }
+#tags div { padding: 2px 6px; cursor: pointer; white-space: nowrap; }
+#tags div.sel { background: Highlight; color: HighlightText; }
+#tags small { opacity: 0.7; }
 @media (max-width: 600px) {
   body.results { height: auto; display: block; }
   #results { display: block; overflow: visible; }
@@ -88,6 +109,89 @@ document.addEventListener("DOMContentLoaded", function () {
     try { localStorage.setItem("recent", JSON.stringify(recent)); } catch (e) {}
   });
 
+  // Typing "@" suggests word lists, and after "@list:" qualifiers (both
+  // fetched from the server when first needed).
+  var tags = null, quals = {}, qualFor = "";
+  var menu = document.getElementById("tags"), shown = [], sel = 0, at = -1;
+  function closeMenu() {
+    menu.hidden = true; shown = [];
+    if (box.dataset.list) box.setAttribute("list", box.dataset.list);
+  }
+  var SOUNDS = {rhymes: 1, sounds: 1, syl: 1};
+  function updateMenu() {
+    var before = box.value.slice(0, box.selectionStart);
+    var m = /@([a-z0-9]*)((?::[a-z0-9]*)*)$/.exec(before);
+    if (!m) return closeMenu();
+    if (m[2]) {  // qualifiers: complete the last one
+      var base = m[1], last = m[2].slice(m[2].lastIndexOf(":") + 1);
+      if (SOUNDS[base] || last.length < 1) return closeMenu();
+      at = m.index + 1 + m[1].length + m[2].lastIndexOf(":") + 1;
+      if (quals[last] === undefined) {
+        quals[last] = null;
+        fetch("/qualifiers.json?p=" + encodeURIComponent(last))
+          .then(function (r) { return r.json(); })
+          .then(function (list) { quals[last] = list; updateMenu(); }, function () {});
+        return closeMenu();
+      }
+      if (!quals[last]) return closeMenu();
+      shown = quals[last].map(function (q) {
+        return [q[0], q[1].toLocaleString() + " items", "q"];
+      });
+    } else {
+      if (tags === null) {
+        tags = [];
+        fetch("/tags.json").then(function (r) { return r.json(); })
+          .then(function (list) { tags = list; updateMenu(); }, function () {});
+        return closeMenu();
+      }
+      at = m.index + 1;
+      shown = tags.filter(function (t) { return t[0].indexOf(m[1]) === 0; }).slice(0, 15);
+      if (shown.length === 1 && shown[0][0] === m[1]) return closeMenu();
+    }
+    if (!shown.length) return closeMenu();
+    sel = 0;
+    menu.innerHTML = "";
+    shown.forEach(function (t, i) {
+      var d = document.createElement("div");
+      d.innerHTML = "<b></b> <small></small>";
+      d.firstChild.textContent = (t[2] === "q" ? "" : "@") + t[0];
+      d.lastChild.textContent = t[1];
+      if (i === 0) d.className = "sel";
+      d.addEventListener("mousedown", function (e) { e.preventDefault(); pick(i); });
+      menu.appendChild(d);
+    });
+    menu.style.top = (box.offsetTop + box.offsetHeight) + "px";
+    menu.hidden = false;
+    box.removeAttribute("list");  // (the recent-searches popup would cover it)
+  }
+  function pick(i) {
+    var name = shown[i][0], end = box.selectionStart;
+    var rest = box.value.slice(end).replace(/^[a-z0-9]*:?/, "");
+    box.value = box.value.slice(0, at) + name + rest;
+    var caret = at + name.length;
+    box.setSelectionRange(caret, caret);
+    closeMenu();
+    if (name.slice(-1) === ":") updateMenu();
+  }
+  box.dataset.list = box.getAttribute("list") || "";
+  box.addEventListener("input", updateMenu);
+  box.addEventListener("click", updateMenu);
+  box.addEventListener("blur", closeMenu);
+  box.addEventListener("keydown", function (e) {
+    if (menu.hidden) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      menu.children[sel].className = "";
+      sel = (sel + (e.key === "ArrowDown" ? 1 : shown.length - 1)) %% shown.length;
+      menu.children[sel].className = "sel";
+      menu.children[sel].scrollIntoView({block: "nearest"});
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault(); pick(sel);
+    } else if (e.key === "Escape") {
+      closeMenu();
+    }
+  });
+
   // "/" jumps to the search box.
   document.addEventListener("keydown", function (e) {
     if (e.key === "/" && document.activeElement !== box) {
@@ -106,9 +210,24 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   showStatus();
 
+  // Results flow in reading order (best first, left to right, then down),
+  // or optionally in columns; the choice is remembered.
+  var layout = document.getElementById("layout");
+  function setLayout(cols) {
+    results.classList.toggle("cols", cols);
+    layout.textContent = cols ? "show in reading order" : "show in columns";
+    try { localStorage.setItem("layout", cols ? "cols" : "rows"); } catch (e) {}
+  }
+  var saved = null;
+  try { saved = localStorage.getItem("layout"); } catch (e) {}
+  setLayout(saved === "cols");
+  layout.addEventListener("click", function (e) {
+    e.preventDefault(); setLayout(!results.classList.contains("cols"));
+  });
+
   // Columns run sideways, so the mouse wheel scrolls sideways.
   results.addEventListener("wheel", function (e) {
-    if (e.deltaY && !e.deltaX && !e.shiftKey &&
+    if (results.classList.contains("cols") && e.deltaY && !e.deltaX && !e.shiftKey &&
         results.scrollWidth > results.clientWidth) {
       results.scrollLeft += e.deltaY;
       e.preventDefault();
@@ -131,6 +250,74 @@ document.addEventListener("DOMContentLoaded", function () {
     }
     if (navigator.clipboard) navigator.clipboard.writeText(r.textContent).then(flash, fallback);
     else fallback();
+  });
+
+  // An info button by the result under the pointer (or a long press, or
+  // right-click) shows what it is: Wikidata items and Wiktionary entries
+  // named like it, or like runs of its words.
+  var infoBtn = document.createElement("span"), infoBox = document.createElement("div");
+  infoBtn.id = "infobtn"; infoBtn.textContent = "?"; infoBtn.title = "what is this?";
+  infoBtn.hidden = true; infoBox.id = "info"; infoBox.hidden = true;
+  document.body.appendChild(infoBtn); document.body.appendChild(infoBox);
+  var infoFor = null;
+  function place(el, r, below) {
+    var b = r.getBoundingClientRect();
+    el.style.left = (window.scrollX + (below ? b.left : b.right + 2)) + "px";
+    el.style.top = (window.scrollY + (below ? b.bottom + 2 : b.top)) + "px";
+  }
+  results.addEventListener("mouseover", function (e) {
+    var r = e.target.closest(".r");
+    if (!r) return;
+    infoFor = r; place(infoBtn, r, false); infoBtn.hidden = false;
+  });
+  results.addEventListener("scroll", function () { infoBtn.hidden = true; });
+  function showInfo(r) {
+    infoBox.innerHTML = "<small>looking up&hellip;</small>";
+    place(infoBox, r, true); infoBox.hidden = false;
+    fetch("/info.json?t=" + encodeURIComponent(r.textContent))
+      .then(function (x) { return x.json(); })
+      .then(function (spans) {
+        infoBox.innerHTML = "";
+        if (!spans.length) {
+          infoBox.innerHTML = "<p><small>Nothing in Wikidata or Wiktionary is named like this; it comes from Wikipedia's text.</small></p>";
+        }
+        spans.forEach(function (sp) {
+          var h = document.createElement("h4"); h.textContent = sp.span; infoBox.appendChild(h);
+          sp.wikidata.forEach(function (w) {
+            var p = document.createElement("p"), a = document.createElement("a");
+            a.href = "https://www.wikidata.org/wiki/" + w.qid; a.target = "_blank";
+            a.textContent = w.name; p.appendChild(a);
+            if (w.desc) p.appendChild(document.createTextNode(", " + w.desc));
+            if (w.cats) {
+              var c = document.createElement("small");
+              c.textContent = " @" + w.cats.split(",").slice(0, 6).join(" @");
+              p.appendChild(c);
+            }
+            infoBox.appendChild(p);
+          });
+          sp.wiktionary.forEach(function (w) {
+            var p = document.createElement("p"), a = document.createElement("a");
+            a.href = "https://en.wiktionary.org/wiki/" + encodeURIComponent(w.word.replace(/ /g, "_"));
+            a.target = "_blank"; a.textContent = w.word; p.appendChild(a);
+            p.appendChild(document.createTextNode(" (" + w.pos + ")" + (w.gloss ? ": " + w.gloss : "")));
+            infoBox.appendChild(p);
+          });
+        });
+      }, function () { infoBox.innerHTML = "<small>lookup failed</small>"; });
+  }
+  infoBtn.addEventListener("click", function (e) {
+    e.stopPropagation(); if (infoFor) showInfo(infoFor);
+  });
+  results.addEventListener("contextmenu", function (e) {
+    var r = e.target.closest(".r");
+    if (!r) return;
+    e.preventDefault(); showInfo(r);
+  });
+  document.addEventListener("click", function (e) {
+    if (!infoBox.hidden && !infoBox.contains(e.target)) infoBox.hidden = true;
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") infoBox.hidden = true;
   });
 
   // "more" adds the next batch to the columns instead of loading a page.
@@ -158,6 +345,7 @@ FORM = """<form action="/" method="get">
  spellcheck="false"%(autofocus)s>
 <input type="submit" value="Go">
 <datalist id="recent"></datalist>
+<div id="tags" hidden></div>
 </form>
 """
 
@@ -176,8 +364,9 @@ worked examples, why it's slow.
 <li><a href="https://github.com/PuzzleTechHub/nutrimatic">Source code</a>:
 not completely documented, but it's there!
 </ul>
-<p><small>Tips: press <kbd>/</kbd> to search, click a result to copy it.
-Results run in columns; scroll sideways for more.</small></p>
+<p><small>Tips: press <kbd>/</kbd> to search, click a result to copy it, and
+click the <b>?</b> by a result (or right-click it) to see what it is. Type
+<kbd>@</kbd> for word lists.</small></p>
 </body></html>
 """
 
@@ -185,6 +374,7 @@ RESULTS_TOP = """<body class="results">
 <div id="top">
 %(form)s
 <details><summary>syntax</summary>%(syntax)s</details>
+<p><a href="#" id="layout">show in columns</a></p>
 <p id="status">searching&hellip;</p>
 </div>
 <div id="results">
@@ -193,6 +383,10 @@ RESULTS_TOP = """<body class="results">
 RESULT_ITEM = '<div class="r" style="font-size: %(size).2fem" title="%(title)s">%(text)s</div>\n'
 
 END = '<div id="end">%s</div>\n'
+
+# How far a search has got toward its computation limit, while it runs.
+PROGRESS = ('<script>document.getElementById("status").textContent = '
+            '"searching\\u2026 %d%%";</script>\n')
 
 #####
 # Syntax and examples for the home page (and the results page's "syntax")
@@ -207,12 +401,17 @@ SYNTAX = [
   ("=abccba=",
    "pattern word: same letters same, different letters different "
    "(<a href=usage.html#syntax_pattern>details</a>)"),
+  ("{X:_+} {X}", "group: capture text, then the same text again "
+   "(<a href=usage.html#syntax_groups>details</a>)"),
+  ("{~X}, {`X}", "the group's text backwards; with one letter changed"),
   ("`bonge, ?`bonge", "misprint: exactly / at most one letter wrong "
    "(<a href=usage.html#syntax_qat>Qat-style operators</a>)"),
   ("!expr, ~expr", "doesn't match expr; expr backwards"),
   ("7:expr, 5-7:expr", "length in letters (also 7-: and -7:)"),
   ("/triangle, expr/letters", "anagram; expr made only from these letters"),
   ("@noun, @film", "one entry of a word list (<a href=/#lists>which lists</a>)"),
+  ("@actor:american:male", "a list narrowed by qualifiers "
+   "(<a href=usage.html#syntax_lists>details</a>)"),
   ("_ (underscore)", "alphanumeric, not space: [a-z0-9]"),
   ("# (number sign)", "digit: [0-9]"),
   ("- (hyphen)", "optional space: ( ?)"),
@@ -237,6 +436,7 @@ LIST_INFO = [
     ("det", "determiners"), ("intj", "interjections"), ("num", "numbers"),
   ]),
   ("Things (from Wikidata: names and aliases)", [
+    ("wikidata", "anything with a Wikidata item (and articles in 2+ Wikipedias)"),
     ("person", "people"), ("character", "fictional characters"),
     ("film", "films"), ("tvseries", "TV series"), ("book", "books and literary works"),
     ("album", "albums"), ("song", "songs and singles"), ("band", "bands"),
@@ -273,9 +473,160 @@ def syntax_list():
   return "<ul>\n%s</ul>\n" % rows
 
 
-def available_lists():
+# Lists made on the fly from the pronunciation dictionary (pron.txt).
+SOUND_TAGS = [
+  ("rhymes:", "words that rhyme with a word: @rhymes:orange"),
+  ("sounds:", "words that sound the same: @sounds:knight"),
+  ("syl:", "words with this many syllables: @syl:3"),
+]
+
+
+_tags_cache = [None, None]
+
+
+def tag_list():
+  # [name, description] for the "@" suggestions: the curated lists, then
+  # Wikidata categories by size, then the rest (Wiktionary's topics).
+  lists_dir = Handler.config.lists_dir
   try:
-    return {f[:-5] for f in os.listdir(Handler.config.lists_dir) if f.endswith(".list")}
+    stamp = os.stat(lists_dir).st_mtime
+  except OSError:
+    stamp = None
+  if _tags_cache[0] == stamp and _tags_cache[1] is not None:
+    return _tags_cache[1]
+  names = available_lists()
+  tags = [[n, d] for _, entries in LIST_INFO for n, d in entries if n in names]
+  if os.path.exists(os.path.join(lists_dir, "pron.txt")):
+    tags += [list(t) for t in SOUND_TAGS]
+  done = {t[0] for t in tags}
+  extra = []
+  try:
+    with open(os.path.join(lists_dir, "categories.tsv"), encoding="utf-8") as f:
+      for line in f:
+        name, size, label = (line.rstrip("\n").split("\t") + ["", ""])[:3]
+        if name in names and name not in done:
+          extra.append((-int(size or 0), name, "%s (Wikidata, %s items)" % (label or name, size)))
+          done.add(name)
+  except OSError:
+    pass
+  tags += [[n, d] for _, n, d in sorted(extra)]
+  tags += [[n, "Wiktionary topic"] for n in sorted(names - done)]
+  _tags_cache[0], _tags_cache[1] = stamp, tags
+  return tags
+
+
+class SortedTsv:
+  # A text file of lines sorted (bytewise) by their first field, searched in
+  # place: lines(key) gives the fields of the lines with that key, and
+  # prefixed(p) the first fields that start with p.
+  def __init__(self, path):
+    import mmap
+    self.f = open(path, "rb")
+    self.m = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
+
+  def _start(self, key):
+    # The offset of the first line whose first field is >= key. (lo is
+    # always the start of a line, and the answer is in [lo, hi].)
+    m = self.m
+    lo, hi = 0, len(m)
+    while lo < hi:
+      mid = (lo + hi) // 2
+      line = max(m.rfind(b"\n", lo, mid) + 1, lo)
+      nl = m.find(b"\n", line)
+      end = len(m) if nl < 0 else nl
+      tab = m.find(b"\t", line, end)
+      if m[line:end if tab < 0 else tab] < key:
+        lo = end + 1
+      else:
+        hi = line
+    return min(lo, len(m))
+
+  def lines(self, key, limit=8):
+    key = key.encode("utf-8")
+    pos, out = self._start(key), []
+    while pos < len(self.m) and len(out) < limit:
+      end = self.m.find(b"\n", pos)
+      end = len(self.m) if end < 0 else end
+      fields = self.m[pos:end].decode("utf-8", "replace").split("\t")
+      if fields[0].encode("utf-8") != key:
+        break
+      out.append(fields)
+      pos = end + 1
+    return out
+
+  def prefixed(self, prefix, limit=200):
+    p = prefix.encode("utf-8")
+    pos, out = self._start(p), []
+    while pos < len(self.m) and len(out) < limit:
+      end = self.m.find(b"\n", pos)
+      end = len(self.m) if end < 0 else end
+      fields = self.m[pos:end].decode("utf-8", "replace").split("\t")
+      if not fields[0].encode("utf-8").startswith(p):
+        break
+      out.append(fields)
+      pos = end + 1
+    return out
+
+
+_tsv_cache = {}
+
+
+def sorted_tsv(name):
+  path = os.path.join(Handler.config.lists_dir, name)
+  if path not in _tsv_cache:
+    _tsv_cache[path] = SortedTsv(path) if os.path.exists(path) else None
+  return _tsv_cache[path]
+
+
+def qualifier_suggestions(prefix):
+  tsv = sorted_tsv("qualifiers.tsv")
+  if tsv is None or not prefix.isalnum():
+    return []
+  found = [(int(f[1]), f[0]) for f in tsv.prefixed(prefix, 2000) if len(f) > 1]
+  return [[w, n] for n, w in sorted(found, reverse=True)[:15]]
+
+
+def info(text):
+  # Wikidata items and Wiktionary entries named like the whole text, or like
+  # runs of its words (longest first), for the info popup.
+  words = text.split()[:12]
+  wd, wt = sorted_tsv("lookup.tsv"), sorted_tsv("lookup-wikt.tsv")
+  names = available_lists()
+  shown = lambda cats: ",".join(c for c in cats.split(",") if c in names)
+  out, covered = [], set()
+  for size in range(len(words), 0, -1):
+    for i in range(len(words) - size + 1):
+      span = " ".join(words[i:i + size])
+      if span in covered:
+        continue
+      items = []
+      for f in (wd.lines(span, 6) if wd else []):
+        if len(f) >= 5:
+          items.append({"qid": f[1], "name": f[2], "desc": f[3], "cats": shown(f[4])})
+      entries = []
+      for f in (wt.lines(span, 4) if wt else []):
+        if len(f) >= 4:
+          entries.append({"word": f[1], "pos": f[2], "gloss": f[3]})
+      if items or entries:
+        covered.add(span)
+        out.append({"span": span, "wikidata": items, "wiktionary": entries})
+    if len(out) >= 12:
+      break
+  return out
+
+
+_lists_cache = [None, set()]
+
+
+def available_lists():
+  # (Cached until the directory changes: there can be thousands.)
+  try:
+    stamp = os.stat(Handler.config.lists_dir).st_mtime
+    if _lists_cache[0] != stamp:
+      _lists_cache[1] = {f[:-5] for f in os.listdir(Handler.config.lists_dir)
+                         if f.endswith(".list")}
+      _lists_cache[0] = stamp
+    return set(_lists_cache[1])
   except OSError:
     return set()
 
@@ -297,7 +648,12 @@ def lists_section():
     out.append("<p>%s: %s</p>\n" % (html.escape(title), ", ".join(
         "<em>@%s</em> %s" % (n, html.escape(d)) for n, d in shown)))
   if names:
-    out.append("<p>Other: %s</p>\n" % ", ".join("<em>@%s</em>" % n for n in sorted(names)))
+    out.append("<p>Plus %s more (Wikidata categories and Wiktionary topics): type "
+               "<em>@</em> and a few letters in the search box to find them. "
+               "Categories of things take qualifiers: <a href=\"/?q=%s\">"
+               "@actor:american:male</a>, <em>@pokemon:grass</em>, "
+               "<em>@film:1990s</em> (<a href=usage.html#syntax_lists>more</a>).</p>\n"
+               % ("{:,}".format(len(names)), urllib.parse.quote('"@actor:american:male"')))
   return "".join(out)
 
 
@@ -357,6 +713,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
   def do_GET(self):
     url = urllib.parse.urlsplit(self.path)
+    if url.path in ("/tags.json", "/qualifiers.json", "/info.json"):
+      params = urllib.parse.parse_qs(url.query)
+      if url.path == "/tags.json":
+        data = tag_list()
+      elif url.path == "/qualifiers.json":
+        data = qualifier_suggestions(params.get("p", [""])[0])
+      else:
+        data = info(params.get("t", [""])[0][:300])
+      return self.send_text(json.dumps(data), content_type="application/json")
     if url.path != "/":
       return self.send_static(url.path)
     params = urllib.parse.parse_qs(url.query)
@@ -401,7 +766,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
           env=dict(os.environ, NUTRIMATIC_MAX_NODES=str(comp)),
           preexec_fn=self.config.limit_child)
       try:
-        end = self.stream(proc, query, start, num, comp)
+        end = self.stream(proc, query, start, num, comp, part)
       finally:
         if proc.poll() is None:
           proc.kill()
@@ -414,18 +779,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
     if not part:
       self.write("</div>\n</body></html>\n")
 
-  def stream(self, proc, query, start, num, comp):
+  def client_gone(self):
+    """Whether the browser has closed the connection."""
+    try:
+      ready, _, _ = select.select([self.connection], [], [], 0)
+      return bool(ready) and self.connection.recv(1, socket.MSG_PEEK) == b""
+    except OSError:
+      return True
+
+  def stream(self, proc, query, start, num, comp, part):
     """Writes results; returns the closing status (with {time})."""
     rn = 0
     for line in proc.stdout:
       line = line.decode("utf-8", "replace").rstrip("\n")
       score, _, text = line.partition(" ")
       if score == "#":
+        # (Searches that find little run a long time between results, and
+        # one the browser left would otherwise hold its slot until done.)
+        if self.client_gone():
+          return ""
         if int(text) >= comp:  # node limit
           harder = "even harder" if comp > MAX_COMPUTATION else "harder"
           return ("%s &middot; {time} &middot; computation limit reached "
                   "&middot; <a href=\"%s\">try %s &raquo;</a>"
                   % (count(rn), html.escape(search_link(query, comp=comp * 2)), harder))
+        if not part:  # (scripts don't run in a "more" batch)
+          self.write(PROGRESS % (100 * int(text) // comp))
         continue
       if rn >= start + num:
         link = search_link(query, start=start + num, num=num, comp=comp)
@@ -458,13 +837,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
       return "No results found, sorry. ({time})"
     return "%s &middot; {time} &middot; no more" % count(rn)
 
-  def send_text(self, text, status=200):
+  def send_text(self, text, status=200, content_type="text/html; charset=utf-8"):
     body = text.encode("utf-8")
-    self.send_response(status)
-    self.send_header("Content-Type", "text/html; charset=utf-8")
-    self.send_header("Content-Length", str(len(body)))
-    self.end_headers()
-    self.wfile.write(body)
+    try:
+      self.send_response(status)
+      self.send_header("Content-Type", content_type)
+      self.send_header("Content-Length", str(len(body)))
+      self.end_headers()
+      if self.command != "HEAD":
+        self.wfile.write(body)
+    except (BrokenPipeError, ConnectionResetError):
+      pass  # (the browser went away)
+
+  def do_HEAD(self):
+    self.send_text("")
 
   def send_static(self, path):
     name = urllib.parse.unquote(path).lstrip("/")
@@ -496,8 +882,9 @@ def main():
                       help="searches run at once (default 3)")
   parser.add_argument("--cpu-seconds", type=int, default=30,
                       help="CPU limit per search (default 30)")
-  parser.add_argument("--memory-mb", type=int, default=2048,
-                      help="memory limit per search (default 2048)")
+  parser.add_argument("--memory-mb", type=int, default=3072,
+                      help="working memory limit per search, not counting the "
+                           "index (default 3072)")
   parser.add_argument("--idle-exit", type=int, default=0, metavar="SECONDS",
                       help="exit after this long without requests (for systemd "
                            "socket activation, which starts it again on demand)")
@@ -513,8 +900,10 @@ def main():
   def limit_child():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     resource.setrlimit(resource.RLIMIT_CPU, (config.cpu_seconds, config.cpu_seconds + 5))
+    # (RLIMIT_DATA, not RLIMIT_AS: the index is mapped into memory, and its
+    # 1.4 GB would count against an address-space limit.)
     limit = config.memory_mb * 1024 * 1024
-    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
   config.limit_child = limit_child if resource else None
 
   # Where find-expr finds word lists ("@name"): see find-expr.cpp.

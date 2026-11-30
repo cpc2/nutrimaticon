@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""Builds the Wikidata side of the word lists, from extract-wikidata -i:
+
+  make-itemdb.py wikidata-items.tsv OUTDIR
+
+and writes into OUTDIR:
+
+  lists/NAME.txt  entries of each category list (@film, @pokemon, ...), one
+                  per line, for make-list; also lists/wikidata.txt, every
+                  name (of 40 characters or less) of every item with
+                  articles in --wikidata-sitelinks Wikipedias (@wikidata)
+  itemdb.bin      the items in those categories with their facts, for
+                  qualified lists such as @actor:american:male (find-expr
+                  reads it from the list directory; see item-db.h)
+  qualifiers.tsv  "qualifier<TAB>items" for suggestions while typing
+  lookup.tsv      "normalized name<TAB>Qid<TAB>name<TAB>description<TAB>
+                  categories", sorted, for the web page's "what is this"
+
+Categories are the curated ones below plus every class with at least
+--min-class items (counting items with articles in two Wikipedias), named by
+their English label ("pokemonspecies" too, though @pokemon is curated). An
+item is in a category if it's an instance of the class or of a subclass of
+it (a few levels down), or for occupations if it has that occupation.
+
+Qualifiers are words for facts: countries (by name or demonym: "american"
+for citizenship, country or country of origin), genders, decades ("1990s"
+for dates of publication or founding, "born1950s", "died1990s") and years,
+and any item a fact points to by its name ("tomhanks" for films he's in,
+"harrypotter" for its characters, "grass" for grass-type Pokemon).
+"""
+
+import argparse
+import array
+import collections
+import importlib.util
+import os
+import re
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("fold", os.path.join(HERE, "gen-fold-table.py"))
+fold_module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fold_module)
+
+_fold_cache = {}
+
+
+def normalize(text):
+    """Like NormalizeText in normalize.cpp (without the final space)."""
+    out = []
+    for ch in text:
+        if ch.isascii():
+            if ch.isalnum():
+                out.append(ch.lower())
+            elif ch != "'":
+                out.append(" ")
+            continue
+        if ch not in _fold_cache:
+            cp, mapped = ord(ch), None
+            if any(lo <= cp <= hi for lo, hi in fold_module.RANGES):
+                mapped = fold_module.fold(ch)
+            _fold_cache[ch] = " " if mapped is None else mapped
+        out.append(_fold_cache[ch])
+    return " ".join("".join(out).split())
+
+
+def squash(text):
+    return normalize(text).replace(" ", "")
+
+
+# Curated categories: list name -> classes (instance of, with subclasses).
+CLASSES = {
+    "person": ["Q5"], "character": ["Q95074"], "film": ["Q11424"],
+    "tvseries": ["Q5398426"], "book": ["Q7725634", "Q571"], "album": ["Q482994"],
+    # (Most songs, "Hey Jude" too, are "musical work/composition".)
+    "song": ["Q7366", "Q134556", "Q105543609"], "ep": ["Q169930"], "band": ["Q215380"], "videogame": ["Q7889"],
+    "boardgame": ["Q131436"], "painting": ["Q3305213"],
+    "country": ["Q6256", "Q3624078", "Q3024240"], "city": ["Q515", "Q1549591"],
+    "river": ["Q4022"], "mountain": ["Q8502"], "lake": ["Q23397"],
+    "island": ["Q23442"], "element": ["Q11344"], "language": ["Q34770"],
+    "company": ["Q4830453", "Q783794"], "brand": ["Q431289"],
+    "sportsteam": ["Q12973014"], "deity": ["Q178885"], "food": ["Q2095", "Q746549"],
+    "constellation": ["Q8928"],
+    # More for puzzles
+    "pokemon": ["Q3966183"], "dogbreed": ["Q39367"], "catbreed": ["Q43577"],
+    "horsebreed": ["Q1160573"], "cocktail": ["Q134768"], "cheese": ["Q10943"],
+    "dish": ["Q746549"], "beer": ["Q44"], "wine": ["Q282"],
+    "musical": ["Q2743"], "opera": ["Q1344"], "ballet": ["Q1584125"],
+    "play": ["Q25379"], "poem": ["Q5185279"], "novel": ["Q8261"],
+    "comic": ["Q1004", "Q14406742"], "manga": ["Q8274"], "anime": ["Q63952888", "Q1107"],
+    "podcast": ["Q24634210"], "website": ["Q35127"], "app": ["Q620615"],
+    "programminglanguage": ["Q9143"], "font": ["Q17451"],
+    "car": ["Q3231690"], "aircraft": ["Q15056993", "Q11436"], "ship": ["Q11446"],
+    "rocket": ["Q41291"], "spacecraft": ["Q40218"], "train": ["Q870"],
+    "planet": ["Q634"], "moon": ["Q2537"], "star": ["Q523"], "asteroid": ["Q3863"],
+    "galaxy": ["Q318"], "mineral": ["Q7946"], "gemstone": ["Q83437"],
+    "dinosaur": ["Q430"], "disease": ["Q12136"], "drug": ["Q12140"],
+    "chemical": ["Q11173"], "aminoacid": ["Q8066"], "protein": ["Q8054"],
+    "bone": ["Q265868"], "muscle": ["Q7365"], "organ": ["Q712378"],
+    "sport": ["Q349"], "olympicsport": ["Q212434"], "game": ["Q11410"],
+    "cardgame": ["Q142714"], "chessopening": ["Q103632"], "dance": ["Q11639"],
+    "musicgenre": ["Q188451"], "filmgenre": ["Q201658"], "instrument": ["Q34379"],
+    "currency": ["Q8142"], "religion": ["Q9174"], "mythcreature": ["Q2239243"],
+    "greekdeity": ["Q22989102"], "fictionalplace": ["Q3895768"],
+    "university": ["Q3918"], "school": ["Q3914"], "museum": ["Q33506"],
+    "airport": ["Q1248784"], "stadium": ["Q483110"], "bridge": ["Q12280"],
+    "castle": ["Q23413"], "church": ["Q16970"], "building": ["Q41176"],
+    "skyscraper": ["Q11303"], "park": ["Q22698"], "nationalpark": ["Q46169"],
+    "state": ["Q107390"], "usstate": ["Q35657"], "province": ["Q34876"],
+    "capital": ["Q5119"], "county": ["Q28575"], "village": ["Q532"],
+    "town": ["Q3957"], "desert": ["Q8514"], "volcano": ["Q8072"],
+    "sea": ["Q165"], "ocean": ["Q9430"], "bay": ["Q39594"], "waterfall": ["Q34038"],
+    "glacier": ["Q35666"], "cave": ["Q35509"], "forest": ["Q4421"],
+    "hurricane": ["Q8092"], "earthquake": ["Q7944"], "war": ["Q198"],
+    "battle": ["Q178561"], "treaty": ["Q131569"], "holiday": ["Q1445650"],
+    "festival": ["Q132241"], "award": ["Q618779"], "tvchannel": ["Q2001305"],
+    "radiostation": ["Q14350"], "newspaper": ["Q11032"], "magazine": ["Q41298"],
+    "politicalparty": ["Q7278"], "sportsleague": ["Q623109"],
+    "footballclub": ["Q476028"], "basketballteam": ["Q13393265"],
+    "baseballteam": ["Q13027888"], "hockeyteam": ["Q4498974"],
+    "racehorse": ["Q10855242"], "tree": ["Q10884"], "flower": ["Q506"],
+    "fruit": ["Q3314483"], "vegetable": ["Q11004"], "spice": ["Q42527"],
+    "herb": ["Q207123"], "drink": ["Q40050"], "liqueur": ["Q178780"],
+    "pasta": ["Q178"], "bread": ["Q7802"], "dessert": ["Q182940"],
+    "candy": ["Q185583"], "sauce": ["Q178359"], "soup": ["Q41415"],
+    "fabric": ["Q1307432", "Q28823"], "color": ["Q1075"], "shape": ["Q207961"],
+    "unit": ["Q47574"], "theorem": ["Q65943"], "constant": ["Q173227"],
+    "symbol": ["Q80071"], "alphabet": ["Q9779"], "letter": ["Q9788"],
+    "meme": ["Q2927074"], "toy": ["Q11422"],
+    "doll": ["Q168658"], "weapon": ["Q728"], "firearm": ["Q12796"],
+    "tank": ["Q12876"], "cryptocurrency": ["Q13479982"], "operatingsystem": ["Q9135"],
+    "software": ["Q7397"], "computer": ["Q68"], "videogameconsole": ["Q8076"],
+    "dynasty": ["Q164950"], "empire": ["Q48349"], "monarch": ["Q116"],
+    "pope": ["Q19546"], "saint": ["Q43115"], "ancientcity": ["Q15661340"],
+    "archaeologicalsite": ["Q839954"],
+    "rollercoaster": ["Q204832"], "themepark": ["Q2416723"],
+    "superhero": ["Q188784"], "tvcharacter": ["Q15773317"],
+    "fictionalhuman": ["Q15632617"], "animatedcharacter": ["Q15711870"],
+}
+# Occupations (P106, with more specific occupations).
+OCCUPATIONS = {
+    "actor": ["Q33999"], "singer": ["Q177220"], "musician": ["Q639669"],
+    "composer": ["Q36834"], "writer": ["Q36180"], "poet": ["Q49757"],
+    "painter": ["Q1028181"], "politician": ["Q82955"], "scientist": ["Q901"],
+    "athlete": ["Q2066131"], "footballer": ["Q937857"], "comedian": ["Q245068"],
+    "director": ["Q2526255"], "rapper": ["Q2252262"], "guitarist": ["Q855091"],
+    "drummer": ["Q386854"], "pianist": ["Q486748"], "dancer": ["Q5716684"],
+    "model": ["Q4610556"], "chef": ["Q3499072"], "architect": ["Q42973"],
+    "sculptor": ["Q1281618"], "photographer": ["Q33231"], "novelist": ["Q6625963"],
+    "playwright": ["Q214917"], "journalist": ["Q1930187"], "philosopher": ["Q4964182"],
+    "mathematician": ["Q170790"], "physicist": ["Q169470"], "chemist": ["Q593644"],
+    "biologist": ["Q864503"], "astronomer": ["Q11063"], "astronaut": ["Q11631"],
+    "inventor": ["Q205375"], "engineer": ["Q81096"], "economist": ["Q188094"],
+    "historian": ["Q201788"], "lawyer": ["Q40348"], "judge": ["Q16533"],
+    "physician": ["Q39631"], "nurse": ["Q186360"], "soldier": ["Q4991371"],
+    "explorer": ["Q11900058"], "monarchperson": ["Q116"], "businessperson": ["Q43845"],
+    "entrepreneur": ["Q131524"], "basketballplayer": ["Q3665646"],
+    "baseballplayer": ["Q10871364"], "tennisplayer": ["Q10833314"],
+    "golfer": ["Q11303721"], "boxer": ["Q11338576"], "wrestler": ["Q13474373"],
+    "swimmer": ["Q10843402"], "cyclist": ["Q2309784"], "racingdriver": ["Q10841764"],
+    "chessplayer": ["Q10873124"], "cricketer": ["Q12299841"],
+    "icehockeyplayer": ["Q11774891"], "americanfootballplayer": ["Q19204627"],
+    "youtuber": ["Q17125263"], "voiceactor": ["Q2405480"], "animator": ["Q266569"],
+    "cartoonist": ["Q1114448"], "illustrator": ["Q644687"], "designer": ["Q5322166"],
+    "fashiondesigner": ["Q3501317"], "magician": ["Q148401"], "spy": ["Q9352089"],
+    "criminal": ["Q2159907"], "priest": ["Q42603"],
+    "monk": ["Q733786"], "nun": ["Q191808"],
+}
+# Lists of direct instances only (subclasses of these reach odd places).
+DIRECT = {"country"}
+# Items need Wikipedia articles in this many languages (default 2).
+MIN_SITELINKS = {name: 1 for name in (
+    "country", "city", "element", "language", "deity", "constellation",
+    "pokemon", "dogbreed", "catbreed", "cocktail", "cheese", "usstate",
+    "aminoacid", "planet", "chessopening")}
+
+# Facts used as qualifiers, and how their values are named.
+ITEM_FACTS = ["P31", "P106", "P27", "P21", "P17", "P495", "P131", "P136", "P1080",
+              "P1441", "P179", "P361", "P50", "P57", "P86", "P161", "P175", "P176",
+              "P39", "P54", "P463", "P1303", "P166", "P140"]
+COUNTRY_FACTS = {"P27", "P17", "P495"}
+GENDER_WORDS = {"Q6581097": ["male", "man", "men"], "Q6581072": ["female", "woman", "women"]}
+STOP = {"of", "the", "a", "an", "in", "and", "type", "class", "species", "kind"}
+SYMBOLS = set("+#*=/\\@^~<>|%$\n")
+
+
+def decade(year):
+    return "%ds" % (year // 10 * 10)
+
+
+def parse_facts(field):
+    facts = {}
+    for part in field.split(";") if field else ():
+        prop, _, values = part.partition(":")
+        facts[prop] = values.split(",") if values else []
+    return facts
+
+
+def qnum(q):
+    return int(q[1:]) if q.startswith("Q") and q[1:].isdigit() else None
+
+
+def lines(path, kind):
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith(kind):
+                yield line.rstrip("\n").split("\t")
+
+
+def descendants(children, roots, max_depth=6, max_size=50000):
+    seen, frontier = set(roots), list(roots)
+    for _ in range(max_depth):
+        nxt = []
+        for c in frontier:
+            for kid in children.get(c, ()):
+                if kid not in seen:
+                    seen.add(kid)
+                    nxt.append(kid)
+        if len(seen) > max_size:
+            break
+        frontier = nxt
+    return seen
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("items", help="output of extract-wikidata -i")
+    parser.add_argument("outdir")
+    parser.add_argument("--min-class", type=int, default=100,
+                        help="classes with this many items become lists too")
+    parser.add_argument("--max-auto", type=int, default=200000,
+                        help="classes with more items than this aren't lists")
+    parser.add_argument("--common-words", help="word.txt (from make-lists.py): "
+                        "aliases that are just a word are left out of lists")
+    parser.add_argument("--wikidata-sitelinks", type=int, default=2,
+                        help="@wikidata has the items with articles in this many "
+                        "Wikipedias (all of them would be a 26M-name list)")
+    args = parser.parse_args()
+    os.makedirs(os.path.join(args.outdir, "lists"), exist_ok=True)
+    log = lambda *a: print(*a, file=sys.stderr, flush=True)
+    common = set()
+    if args.common_words:
+        with open(args.common_words, encoding="utf-8") as f:
+            common = {w.strip().lower() for w in f if " " not in w.strip()}
+
+    # Pass 1: the class tree, how many notable items each class has, and
+    # which items facts point to (whose names become qualifiers).
+    children = collections.defaultdict(list)
+    for _, qid, parents in lines(args.items, "S\t"):
+        for p in parents.split(","):
+            children[p].append(qid)
+    counts = collections.Counter()
+    digits = collections.Counter()
+    wanted = set()
+    for f in lines(args.items, "I\t"):
+        qid, sitelinks, desc, names, facts = f[1], int(f[2]), f[3], f[4], parse_facts(f[5])
+        for prop in ITEM_FACTS:
+            for v in facts.get(prop, ()):
+                n = qnum(v)
+                if n is not None:
+                    wanted.add(n)
+        if sitelinks >= 2:
+            first = names.split("|")[0]
+            for c in facts.get("P31", ()):
+                counts[c] += 1
+                if any(ch.isdigit() for ch in first):
+                    digits[c] += 1
+    log("pass 1: %d classes with items, %d items named by facts" % (len(counts), len(wanted)))
+
+    # Pass 2: names (and demonyms, superclasses) of those items.
+    value_names = {}
+    demonyms = collections.defaultdict(list)
+    parents_of = collections.defaultdict(list)
+    for _, qid, ps in lines(args.items, "S\t"):
+        n = qnum(qid)
+        if n in wanted:
+            parents_of[n] = ps.split(",")
+    # (Also the classes above those, whose words qualifiers leave out.)
+    parent_set = {qnum(p) for ps in parents_of.values() for p in ps}
+    for f in lines(args.items, "I\t"):
+        n = qnum(f[1])
+        if n not in wanted and n not in parent_set:
+            continue
+        value_names[n] = f[4].split("|")
+        facts = parse_facts(f[5])
+        demonyms[n] = facts.get("P1549", [])
+    log("pass 2: names of %d items" % len(value_names))
+
+    # The categories: curated, then big classes by their label.
+    categories = {}  # name -> (set of classes, is occupation, min sitelinks)
+    for name, roots in CLASSES.items():
+        classes = set(roots) if name in DIRECT else descendants(children, roots)
+        categories[name] = (classes, False, MIN_SITELINKS.get(name, 2))
+    for name, roots in OCCUPATIONS.items():
+        categories[name] = (descendants(children, roots), True, MIN_SITELINKS.get(name, 2))
+    # (Classes the curated lists start from aren't listed again by label.)
+    curated_roots = {r for roots in list(CLASSES.values()) + list(OCCUPATIONS.values())
+                     for r in roots}
+    auto = set()
+    labels = {}  # (for categories.tsv, to check the curated ids)
+    for name, roots in list(CLASSES.items()) + list(OCCUPATIONS.items()):
+        labels[name] = " / ".join((value_names.get(qnum(r)) or ["?"])[0] for r in roots)
+    for c, k in counts.most_common():
+        if k < args.min_class:
+            break
+        if digits[c] > k / 2 or c in curated_roots:  # (catalog numbers...)
+            continue
+        n = qnum(c)
+        names = value_names.get(n)
+        if not names:
+            continue
+        name = squash(names[0])
+        if not name or not name.isalnum() or name in categories or len(name) > 40:
+            continue
+        categories[name] = (descendants(children, [c], max_depth=3, max_size=5000), False, 2)
+        labels[name] = names[0]
+        auto.add(name)
+    log("%d categories (%d curated)" % (len(categories), len(CLASSES) + len(OCCUPATIONS)))
+    by_class = collections.defaultdict(list)
+    by_job = collections.defaultdict(list)
+    for name, (classes, job, _) in categories.items():
+        for c in classes:
+            (by_job if job else by_class)[c].append(name)
+
+    # Qualifiers: words -> fact keys ("P27:Q30", "y:1990s", ...).
+    qualifiers = collections.defaultdict(set)
+    def name_words(n):
+        out = set()
+        for nm in value_names.get(n, ())[:6]:
+            w = squash(nm)
+            if w and w.isalnum() and len(w) <= 40:
+                out.add(w)
+        return out
+    for n in value_names:
+        if n not in wanted:
+            continue
+        q = "Q%d" % n
+        words = name_words(n)
+        # Classes also by their label without their superclasses' words
+        # ("grass-type Pokémon" under "Pokémon species" is "grass").
+        drop = set(STOP)
+        for p in parents_of.get(n, ()):
+            for nm in value_names.get(qnum(p), ())[:1]:
+                drop.update(normalize(nm).split())
+        for nm in value_names[n][:1]:
+            short = "".join(w for w in normalize(nm).split() if w not in drop)
+            if short and short.isalnum():
+                words.add(short)
+        for d in demonyms.get(n, ()):
+            w = squash(d)
+            if w:
+                words.add(w)
+        for w in GENDER_WORDS.get(q, ()):
+            words.add(w)
+        for w in words:
+            qualifiers[w].add("Q:" + q)  # (any fact pointing at q)
+
+    # Pass 3: write category entries, the item database and the lookup.
+    entries_path = os.path.join(args.outdir, "entries.tsv")
+    lookup_path = os.path.join(args.outdir, "lookup.unsorted")
+    names_blob = open(os.path.join(args.outdir, "itemdb.names"), "wb")
+    names_off = array.array("Q", [0])
+    keys = {}
+    postings = []
+    def key_id(k):
+        if k not in keys:
+            keys[k] = len(postings)
+            postings.append(array.array("I"))
+        return keys[k]
+    with open(entries_path, "w", encoding="utf-8") as entries, \
+         open(lookup_path, "w", encoding="utf-8") as lookup, \
+         open(os.path.join(args.outdir, "lists", "wikidata.txt"), "w",
+              encoding="utf-8") as everything:
+        for f in lines(args.items, "I\t"):
+            qid, sitelinks, desc, names, facts = f[1], int(f[2]), f[3], f[4].split("|"), parse_facts(f[5])
+            names = [n for n in names if n and not SYMBOLS.intersection(n)]
+            if not names:
+                continue
+            # @wikidata: anything notable enough. (Longer names are mostly
+            # titles of papers and such, which no index phrase is.)
+            if sitelinks >= args.wikidata_sitelinks:
+                for nm in names:
+                    if len(nm) <= 40:
+                        everything.write(nm + "\n")
+            cats = set()
+            for c in facts.get("P31", ()):
+                cats.update(by_class.get(c, ()))
+            for c in facts.get("P106", ()):
+                cats.update(by_job.get(c, ()))
+            cats = {c for c in cats if sitelinks >= categories[c][2]}
+            # Lookup: every name of every item, with its categories.
+            cat_text = ",".join(sorted(cats))
+            seen = set()
+            for nm in names:
+                norm = normalize(nm)
+                if norm and norm not in seen:
+                    seen.add(norm)
+                    lookup.write("%s\t%s\t%s\t%s\t%s\n" % (norm, qid, names[0], desc, cat_text))
+            if not cats:
+                continue
+            # Category entries: the label, and aliases that aren't just a word.
+            listed = names[:1] + [n for n in names[1:] if " " in n or n.lower() not in common]
+            for c in cats:
+                for nm in listed:
+                    entries.write("%s\t%s\n" % (c, nm))
+            # Item database.
+            item = len(names_off) - 1
+            norms = []
+            for nm in listed:
+                norm = normalize(nm)
+                if norm and norm not in norms and len(norm) <= 100:
+                    norms.append(norm)
+            names_blob.write(("\n".join(norms) + "\n").encode("utf-8"))
+            names_off.append(names_blob.tell())
+            item_keys = {"cat:" + c for c in cats}
+            for prop in ITEM_FACTS:
+                for v in facts.get(prop, ()):
+                    item_keys.add("Q:" + v)
+            for prop, prefix in (("P577", "y"), ("P571", "y"), ("P569", "born"), ("P570", "died")):
+                for v in facts.get(prop, ()):
+                    if v.isdigit():
+                        y = int(v)
+                        item_keys.add("%s:%s" % (prefix, decade(y)))
+                        if prefix == "y":
+                            item_keys.add("y:%d" % y)
+            for k in item_keys:
+                postings[key_id(k)].append(item)
+    names_blob.close()
+    log("pass 3: %d items in categories, %d keys" % (len(names_off) - 1, len(keys)))
+
+    # Classes so general they'd take most of the space and be no use
+    # ("geographic location", "work", "organization") aren't lists after all.
+    def size(name):
+        k = keys.get("cat:" + name)
+        return len(postings[k]) if k is not None else 0
+    drop = {name for name in auto if size(name) > args.max_auto}
+    log("dropping %d general categories" % len(drop))
+    for name in drop:
+        del categories[name]
+
+    # Qualifier words for dates.
+    for k in keys:
+        if k.startswith("y:"):
+            qualifiers[k[2:]].add(k)
+        elif k.startswith("born:") or k.startswith("died:"):
+            qualifiers[k.replace(":", "")].add(k)
+
+    # itemdb.bin: see item-db.h.
+    aliases = []  # (word, [key ids])
+    for w, ks in qualifiers.items():
+        ids = sorted(keys[k] for k in ks if k in keys)
+        if ids:
+            aliases.append((w.encode("utf-8"), ids))
+    for name in categories:
+        k = "cat:" + name
+        if k in keys:
+            aliases.append((("cat:" + name).encode("utf-8"), [keys[k]]))
+    aliases.sort()
+    write_itemdb(os.path.join(args.outdir, "itemdb.bin"),
+                 os.path.join(args.outdir, "itemdb.names"), names_off, postings, aliases)
+    os.remove(os.path.join(args.outdir, "itemdb.names"))
+
+    # Suggestions: qualifier words by how many items they cover.
+    with open(os.path.join(args.outdir, "qualifiers.tsv"), "w", encoding="utf-8") as f:
+        for w, ids in aliases:
+            if not w.startswith(b"cat:"):
+                f.write("%s\t%d\n" % (w.decode(), sum(len(postings[i]) for i in ids)))
+    with open(os.path.join(args.outdir, "categories.tsv"), "w", encoding="utf-8") as f:
+        for name in sorted(categories):
+            k = keys.get("cat:" + name)
+            f.write("%s\t%d\t%s\n" % (name, len(postings[k]) if k is not None else 0,
+                                      labels.get(name, "")))
+
+    # Category lists, one text file each.
+    split_entries(entries_path, os.path.join(args.outdir, "lists"), set(categories))
+    os.remove(entries_path)
+    sort_file(lookup_path, os.path.join(args.outdir, "lookup.tsv"), args.outdir)
+    os.remove(lookup_path)
+    log("done")
+
+
+def write_itemdb(path, names_path, names_off, postings, aliases):
+    """itemdb.bin (see item-db.h): "NMITEMS1", the counts of items, keys and
+    aliases, the offsets of eight sections (each 8-byte aligned), then the
+    sections: name offsets (uint64 per item + 1), names (each item's names,
+    one per line), posting offsets (uint64 per key + 1), postings (uint32
+    item numbers, sorted, per key), alias offsets (uint64 per alias + 1),
+    aliases (sorted strings), alias value offsets (uint64 per alias + 1) and
+    alias values (uint32 key numbers)."""
+    n_items, n_keys, n_aliases = len(names_off) - 1, len(postings), len(aliases)
+    post_off = array.array("Q", [0])
+    for p in postings:
+        post_off.append(post_off[-1] + len(p))
+    alias_off, alias_val_off = array.array("Q", [0]), array.array("Q", [0])
+    blob, vals = bytearray(), array.array("I")
+    for w, ids in aliases:
+        blob += w
+        alias_off.append(len(blob))
+        vals.extend(ids)
+        alias_val_off.append(len(vals))
+    sizes = [8 * (n_items + 1), os.path.getsize(names_path), 8 * (n_keys + 1),
+             4 * post_off[-1], 8 * (n_aliases + 1), len(blob), 8 * (n_aliases + 1),
+             4 * len(vals)]
+    header = 8 + 3 * 8 + 8 * 8
+    offsets, pos = [], header
+    for size in sizes:
+        offsets.append(pos)
+        pos += size
+        pos += (-pos) % 8
+    with open(path + ".tmp", "wb") as f:
+        f.write(b"NMITEMS1")
+        f.write(struct.pack("<3Q", n_items, n_keys, n_aliases))
+        f.write(struct.pack("<8Q", *offsets))
+        def section(i):
+            f.write(b"\0" * (offsets[i] - f.tell()))
+            assert f.tell() == offsets[i]
+        section(0); names_off.tofile(f)
+        section(1)
+        with open(names_path, "rb") as nb:
+            while True:
+                chunk = nb.read(1 << 24)
+                if not chunk:
+                    break
+                f.write(chunk)
+        section(2); post_off.tofile(f)
+        section(3)
+        for p in postings:
+            p.tofile(f)
+        section(4); alias_off.tofile(f)
+        section(5); f.write(blob)
+        section(6); alias_val_off.tofile(f)
+        section(7); vals.tofile(f)
+    os.replace(path + ".tmp", path)
+
+
+def split_entries(path, outdir, wanted):
+    # (Sorted by category first, so each list is written in one go.)
+    sorted_path = path + ".sorted"
+    sort_file(path, sorted_path, os.path.dirname(path), key="1,1")
+    current, out = None, None
+    with open(sorted_path, encoding="utf-8") as f:
+        for line in f:
+            cat, _, name = line.rstrip("\n").partition("\t")
+            if cat not in wanted:
+                continue
+            if cat != current:
+                if out:
+                    out.close()
+                current = cat
+                out = open(os.path.join(outdir, cat + ".txt"), "w", encoding="utf-8")
+            out.write(name + "\n")
+    if out:
+        out.close()
+    os.remove(sorted_path)
+
+
+def sort_file(src, dst, tmpdir, key="1,1"):
+    env = dict(os.environ, LC_ALL="C")
+    subprocess.run(["sort", "-t", "\t", "-k", key, "-S", "2G", "-T", tmpdir,
+                    "-o", dst, src], check=True, env=env)
+
+
+if __name__ == "__main__":
+    main()

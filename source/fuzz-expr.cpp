@@ -521,6 +521,112 @@ static int CheckLists(std::vector<std::string> const& strings) {
   return CheckReverse(with_list, strings);
 }
 
+// Groups: a pattern with {X:E}...{X} must match exactly what it matches
+// with every occurrence of X written out as some string E matches (one of
+// them), for every such string short enough to matter.
+static int CheckGroups(std::vector<std::string> const& strings) {
+  static const char* templates[] = {
+      "{X:E}{X}", "{X:E} {X}", "{X:E}_*{X}", "{X}{X:E}", "a?{X:E}b?{X}c?",
+      "({X:E}|b){X}", "{X:E}{X}{X}", "({X:E}a)+", "{X:E}{Y:F}{Y}{X}",
+      "{X:E}{Y:F}{X}{Y}", "{X:E}{~X}", "{~X}{X:E}", "{X:E} {`X}", "{`X}{X:E}",
+      "{X:E}{~`X}", "({X:E}|b)(~{X})", "{X:E}(`{X})", "{X:E}a(?`{X})",
+      "{X:E}{Y:F}{~Y}{`X}", "{~X}_*{X:E}{`X}",
+  };
+  std::string t = templates[Rand(sizeof(templates) / sizeof(*templates))];
+  // (Unquoted, a ` prefix would also misprint the spaces around the
+  // written-out occurrence, which {`X} doesn't.)
+  const bool quoted = Rand(2) || t.find("(`") != std::string::npos ||
+                      t.find("(?`") != std::string::npos;
+  const std::string e = GenExpr(1, quoted, false), f = GenExpr(1, quoted, false);
+  auto put = [](std::string s, std::string const& from, std::string const& to) {
+    for (size_t at = 0; (at = s.find(from, at)) != std::string::npos; at += to.size())
+      s.replace(at, from.size(), to);
+    return s;
+  };
+  t = put(put(t, "{X:E}", "{X:" + e + "}"), "{Y:F}", "{Y:" + f + "}");
+  if (Rand(3) == 0) t += "&" + GenExpr(1, quoted, false);
+  std::string expr = quoted ? "\"" + t + "\"" : t;
+  if (Rand(4) == 0) expr = "~(" + expr + ")";
+
+  if (getenv("FUZZ_VERBOSE") != NULL) {
+    fprintf(stderr, "  groups: %s\n", expr.c_str());
+    fflush(stderr);
+  }
+  LazyExprFilter got;
+  const char* p = got.Parse(expr.c_str(), false);
+  if (p == NULL || *p != '\0') {
+    printf("GROUP PARSE FAIL [%s]: %s\n", expr.c_str(), got.Error().c_str());
+    return 1;
+  }
+
+  // Strings each group's pattern matches (as parsed where it is defined).
+  const bool two = expr.find("{Y") != std::string::npos;
+  std::vector<std::string> values;
+  AllStrings("abc ", two ? 2 : 4, &values);
+  values.erase(values.begin());  // (not the empty string)
+  auto matching = [&](std::string const& pattern) {
+    LazyExprFilter g;
+    g.Parse(pattern.c_str(), false);
+    std::vector<std::string> out;
+    for (std::string const& v : values) if (Accepts(g, g.start(), v)) out.push_back(v);
+    return out;
+  };
+  const std::vector<std::string> xs = matching(quoted ? "\"" + e + "\"" : e);
+  const std::vector<std::string> ys = two ? matching(quoted ? "\"" + f + "\"" : f)
+                                          : std::vector<std::string>{""};
+  // An occurrence written out: exact inside quotes, else spaces around.
+  // ("!" stands for no value at all, which matches nothing, so that the
+  // rest of the pattern, such as alternatives after "|", is still tried.)
+  // (Reversed, or misprinted with "`".)
+  auto literal = [&](std::string v, bool reversed = false, bool misprinted = false) {
+    if (v == "!") return std::string("(a&b)");
+    if (reversed) std::reverse(v.begin(), v.end());
+    if (misprinted) v = "`" + v;
+    return quoted ? "(" + v + ")" : "( *\"" + v + "\" *)";
+  };
+  std::vector<std::string> xs_all = xs, ys_all = ys;
+  xs_all.push_back("!");
+  if (two) ys_all.push_back("!");
+  std::vector<char> want(strings.size(), 0), want_viable(strings.size(), 0);
+  for (std::string const& x : xs_all) {
+    for (std::string const& y : ys_all) {
+      std::string written = put(put(expr, "{X:" + e + "}", "{X}"), "{Y:" + f + "}", "{Y}");
+      for (char g : {'X', 'Y'}) {
+        std::string const& v = (g == 'X') ? x : y;
+        const std::string G(1, g);
+        written = put(written, "{~`" + G + "}", literal(v, true, true));
+        written = put(written, "{~" + G + "}", literal(v, true));
+        written = put(written, "{`" + G + "}", literal(v, false, true));
+        written = put(written, "{" + G + "}", literal(v));
+      }
+      LazyExprFilter ref;
+      const char* q = ref.Parse(written.c_str(), false);
+      if (q == NULL || *q != '\0') {
+        printf("GROUP REFERENCE PARSE FAIL [%s]\n", written.c_str());
+        return 1;
+      }
+      for (size_t k = 0; k < strings.size(); ++k) {
+        if (want[k]) continue;
+        if (Accepts(ref, ref.start(), strings[k])) want[k] = want_viable[k] = 1;
+        else if (!want_viable[k] && Viable(ref, ref.start(), strings[k])) want_viable[k] = 1;
+      }
+    }
+  }
+  for (size_t k = 0; k < strings.size(); ++k) {
+    std::string const& s = strings[k];
+    // (The written-out strings are short, so a prefix only longer captures
+    // complete looks like a dead end to the reference: only check that the
+    // engine never prunes a prefix the reference can complete.)
+    const bool a = Accepts(got, got.start(), s), v = Viable(got, got.start(), s);
+    if (a != bool(want[k]) || (!v && want_viable[k])) {
+      printf("GROUP WRONG [%s] on \"%s\": want accept=%d viable=%d, got %d %d\n",
+             expr.c_str(), s.c_str(), want[k], want_viable[k], a, v);
+      return 1;
+    }
+  }
+  return CheckReverse(expr, strings);
+}
+
 int main(int argc, char* argv[]) {
   int iterations = argc > 1 ? atoi(argv[1]) : 2000;
   rng.seed(argc > 2 ? atoi(argv[2]) : 1);
@@ -566,6 +672,7 @@ int main(int argc, char* argv[]) {
     failures += CheckVars(var_strings);
     failures += CheckOperators(var_strings);
     failures += CheckLists(var_strings);
+    failures += CheckGroups(var_strings);
   }
   remove(("fz" + std::to_string(getpid()) + ".list").c_str());
 

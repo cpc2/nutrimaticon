@@ -231,30 +231,42 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
 
 1. Download the English Wiktionary extract from
    [kaikki.org](https://kaikki.org/dictionary/English/) (about 530 MB) for the
-   word types (`@noun`, `@verb`, `@adj`, `@word`, ...).
+   word types (`@noun`, `@verb`, `@adj`, `@word`, ...) and Wiktionary's
+   topical categories (`@birds`, `@cheeses`, ...), and optionally the
+   [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict)
+   (`cmudict.dict`) for `@rhymes:`, `@sounds:` and `@syl:`.
 
-2. For the categories (`@film`, `@country`, `@actor`, ...), extract what every
-   Wikidata item is from the same Wikidata dump used for the index (about an
-   hour):
+2. For the categories of things (`@film`, `@pokemon`, `@actor`, hundreds
+   more) and their qualifiers (`@actor:american:male`), extract the items
+   from the same Wikidata dump used for the index (about an hour):
 
      ```
-     zcat latest-all.json.gz | build/extract-wikidata -c > wikidata-classes.tsv
+     zcat latest-all.json.gz | build/extract-wikidata -i > wikidata-items.tsv
      ```
 
 3. Write the entries as text, then build the list files:
 
      ```
      source/make-lists.py --wiktionary kaikki.org-dictionary-English.jsonl.gz \
-         --wikidata wikidata-classes.tsv --words lists-src/word.txt lists-src
+         --cmudict cmudict.dict lists-src
+     source/make-itemdb.py --common-words lists-src/word.txt \
+         wikidata-items.tsv itemdb-src
      mkdir -p lists
-     for f in lists-src/*.txt; do
-       build/make-list lists/$(basename $f .txt).list < $f
+     cp lists-src/pron.txt lists-src/lookup-wikt.tsv itemdb-src/itemdb.bin \
+        itemdb-src/qualifiers.tsv itemdb-src/categories.tsv itemdb-src/lookup.tsv lists/
+     for name in $(ls lists-src/*.txt itemdb-src/lists/*.txt | xargs -n1 basename | sort -u); do
+       cat lists-src/$name itemdb-src/lists/$name 2>/dev/null |
+         build/make-list lists/${name%.txt}.list
      done
      ```
 
-   (`--words` needs `word.txt`, so run the Wiktionary part first, or the
-   whole command twice.) Any list of words or phrases, one per line, can be
-   made into a list file with `make-list`.
+   `itemdb.bin` is what qualified lists are made from, `lookup*.tsv` and
+   `categories.tsv` are for the web page (what a result is, and the list
+   suggestions), and `qualifiers.tsv` is for suggesting qualifiers. Any list
+   of words or phrases, one per line, can be made into a list file with
+   `make-list`. The biggest, `@wikidata` (every name of every item with
+   articles in two Wikipedias, about 10 million), takes about 4 GB of memory
+   to build and 700 MB on disk.
 
 ### Serving the web interface
 
@@ -275,7 +287,7 @@ jump to the search box; recent searches are offered as you type.
 Options: `--port` (default 8080), `--host` (default 127.0.0.1, this machine
 only; use 0.0.0.0 to serve your network), `--searches` (searches run at once,
 default 3), and per-search limits `--cpu-seconds` (30) and `--memory-mb`
-(2048). Each search stops after 1M index nodes, with a link to try twice as
+(3072, not counting the index, which is mapped into memory). Each search stops after 1M index nodes, with a link to try twice as
 hard. The binary and index can also be set with `$NUTRIMATIC_FIND_EXPR` and
 `$NUTRIMATIC_INDEX`.
 

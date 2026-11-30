@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <new>
 #include <string>
 
 static void Usage(const char* argv0) {
@@ -139,7 +140,14 @@ int main(int argc, char *argv[]) {
     if (letters >= lookahead_min && letters < 1000)
       driver.set_lookahead(letter_cost, letters);
   }
-  PrintAll(&driver, backward);
+  try {
+    PrintAll(&driver, backward);
+  } catch (std::bad_alloc const&) {  // (under a memory limit, as on the web)
+    fflush(stdout);
+    fprintf(stderr, "error: this search ran out of memory; "
+                    "try a more specific pattern\n");
+    return 3;
+  }
   if (getenv("NUTRIMATIC_DEBUG") != NULL) filter.PrintStats(stderr);
   return 0;
 }

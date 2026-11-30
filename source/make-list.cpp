@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 int main(int argc, char* argv[]) {
@@ -45,7 +46,7 @@ int main(int argc, char* argv[]) {
   free(line);
 
   std::string error;
-  if (!WordList::Write(entries, argv[1], &error)) {
+  if (!WordList::Write(std::move(entries), argv[1], &error)) {
     fprintf(stderr, "error: %s\n", error.c_str());
     return 1;
   }

@@ -24,6 +24,7 @@
   <li><a href="#syntax_amp">&amp; (Intersection)</a>
   <li><a href="#syntax_anagram">&lt;Anagrams&gt;</a>
   <li><a href="#syntax_pattern">=Pattern Words=</a>
+  <li><a href="#syntax_groups">{Groups}</a>
   <li><a href="#syntax_qat">Misprints, Not, Reversal, Lengths</a>
   <li><a href="#syntax_lists">@Word Lists</a>
   </ul>
@@ -224,6 +225,57 @@ square brackets can't contain pattern letters.</p>
 <p>As elsewhere, without quotation marks spaces can go anywhere, so use
 <tt>"=...="</tt> for single words.</p>
 
+<h4><a name="syntax_groups">{Groups}</a></h4>
+
+<p><tt>{X:<em>pattern</em>}</tt> captures what the pattern matches, and
+<tt>{X}</tt> elsewhere must be the same text again, like a backreference in
+regular expressions. Group names are capital letters (A to Z), and a group
+is at least one letter. For example,
+<tt><a href="/?q=%22%7BX%3A_%2B%7D%20and%20%7BX%7D%22">"{X:_+} and {X}"</a></tt>
+finds "more and more" and "over and over",
+<tt><a href="/?q=%22%7BX%3A___%7D%7BX%7D%22">"{X:___}{X}"</a></tt> finds
+"murmur" and "tartar",
+<tt><a href="/?q=%22%7BX%3A__%7D%7BY%3A__%7D%7BY%7D%7BX%7D%22">"{X:__}{Y:__}{Y}{X}"</a></tt>
+finds "mesosome", and
+<tt><a href="/?q=%22%7BX%3A_%2B%7D%20%7BY%3A_%2B%7D%20%7BX%7D%20%7BY%7D%22">"{X:_+} {Y:_+} {X} {Y}"</a></tt>
+finds "new york new york".</p>
+
+<p><tt>{~X}</tt> is the group's text backwards, and <tt>{`X}</tt> is it with
+exactly one letter changed (a misprint, as with the <tt>`</tt> prefix
+below):
+<tt><a href="/?q=%22%7BX%3A___%2B%7D%7B~X%7D%22">"{X:___+}{~X}"</a></tt>
+finds "hannah" and "renner",
+<tt><a href="/?q=%22%7BX%3A____%2B%7D%7B%60X%7D%22">"{X:____+}{`X}"</a></tt>
+finds "downtown", "cookbook" and "backpack", and
+<tt><a href="/?q=%22%7BX%3A___%2B%7D%20%7B%60X%7D%22%26%40word">"{X:___+} {`X}"&amp;@word</a></tt>
+finds "hong kong", "hip hop", "ping pong" and "hocus pocus" (the
+<tt>&amp;@word</tt> keeps dictionary words and names, leaving out common
+pairs like "it is" and "as an").
+<tt>{~`X}</tt> is both. The prefixes
+work too: <tt>(~{X})</tt> is <tt>{~X}</tt>, <tt>(`{X})</tt> is
+<tt>{`X}</tt>, and <tt>(?`{X})</tt> is the text with at most one letter
+changed. A group can only have one misprinted occurrence.</p>
+
+<p>It doesn't matter which occurrence comes first (<tt>"{X}a{X:b_}"</tt> is
+fine), and groups work with word lists (<tt>"{X:@noun} {X}"</tt>), with
+<tt>~</tt>, and with <tt>&amp;</tt> as long as every occurrence of a group is
+on the same side of it (<tt>"{X:_+}{X}"&amp;_{8}</tt>); likewise all of a
+group must be in one part of an anagram or under one <tt>!</tt>. Groups
+can't be combined with pattern words or put inside another group, and only
+a single occurrence can be misprinted (not a stretch around it). Two
+unconstrained groups (<tt>{X:_+}{Y:_+}</tt>) over every phrase can run out
+of memory; adding letters or lengths helps.</p>
+
+<p>Group searches are slow to fill up: the search still has to walk through
+every phrase that fits the pattern without the group (here, every
+"<em>something</em> and <em>something</em>"), and only a few repeat. So
+expect results to trickle in and the computation limit to come early.
+Known letters make it much faster (<tt>"{X:b_+} and {X}"</tt> finds "by
+and by", "better and better", "bigger and bigger"&hellip;), and lengths
+(<tt>"{X:_{4,}} and {X}"</tt>) leave out short junk like "a and a".
+Without quotes, spaces can go anywhere, which makes it much slower
+still.</p>
+
 <h4><a name="syntax_qat">Misprints, Not, Reversal, Lengths (Qat style)</a></h4>
 
 <p>These borrow their syntax from
@@ -286,6 +338,59 @@ backwards). A list name ends at the first character that isn't a letter or
 digit, so write <tt>(@noun)s</tt> to add an s. Word types are "can be": a word
 is in every list for the parts of speech it has, so "light" is a noun, a
 verb and an adjective.</p>
+
+<p>Besides the lists on the <a href="/#lists">home page</a> there are
+thousands more: hundreds of Wikidata classes with many items (named by
+their label, like <tt>@pokemonspecies</tt> or <tt>@dogbreed</tt>) and
+Wiktionary's topical categories (<tt>@birds</tt>, <tt>@cheeses</tt>,
+<tt>@dances</tt>, <tt>@cloudtypes</tt>...). Type <tt>@</tt> and a few letters
+in the search box to find them.</p>
+
+<p><tt>@wikidata</tt> is everything at once: every name and alias of every
+Wikidata item with articles in at least two Wikipedias (about ten million).
+Adding <tt>&amp;@wikidata</tt> keeps results that name a thing, like
+<tt><a href="/?q=%22%7BX%3A___%2B%7D%20%7B%60X%7D%22%26%40wikidata">"{X:___+} {`X}"&amp;@wikidata</a></tt>
+("hong kong", "hip hop", "coca cola"), though plenty of plain phrases are
+also titles of something. It's a big list, so searches with it are slower.</p>
+
+<p>Lists of things from Wikidata take <b>qualifiers</b> after colons, which
+narrow them to items with those facts:
+<tt><a href="/?q=%22%40actor%3Aamerican%3Amale%22">@actor:american:male</a></tt>,
+<tt>@pokemon:grass</tt>, <tt>@film:1990s</tt>, <tt>@film:tomhanks</tt> (films
+he's in), <tt>@character:harrypotter</tt>, <tt>@song:beatles</tt>,
+<tt>@painter:female:french</tt>, <tt>@person:born1950s</tt>. A qualifier can
+be a country (by name or demonym), a gender, a decade or year (of release
+or founding; <tt>born1950s</tt> and <tt>died1990s</tt> for people), or the
+name of anything a fact points to (a series, a universe, a genre, an
+author, a team, an award, a type), written without spaces. The search box
+suggests them as you type after the colon.</p>
+
+<p>To see what a result is, point at it and click the <b>?</b> next to it
+(or right-click, or long-press on a phone): it lists Wikidata items and
+Wiktionary entries named like the result, or like runs of its words, with
+links. That explains surprises like "a b" (A.B., from Wiktionary), though
+not phrases that only come from Wikipedia's text.</p>
+
+<p>Three lists are made from pronunciations (the
+<a href="http://www.speech.cs.cmu.edu/cgi-bin/cmudict">CMU Pronouncing
+Dictionary</a>), for the word after the colon:</p>
+
+<dl>
+<dd><tt><b>@rhymes:</b><em>word</em></tt> - words that rhyme with it
+(from the last stressed vowel on):
+<tt><a href="/?q=%22%40rhymes%3Acat%22%26_%7B4%7D">"@rhymes:cat"&amp;_{4}</a></tt>
+finds "that", "flat", "chat"...
+<dd><tt><b>@sounds:</b><em>word</em></tt> - words that sound exactly the
+same (homophones):
+<tt><a href="/?q=%22%40sounds%3Aknight%22">"@sounds:knight"</a></tt> finds
+"night".
+<dd><tt><b>@syl:</b><em>n</em></tt> - words with n syllables:
+<tt><a href="/?q=%22%40syl%3A5%22%26%22_*tion%22">"@syl:5"&amp;"_*tion"</a></tt>.
+</dl>
+
+<p>They only know single words in that dictionary (about 135,000, but few
+names), so a phrase has to be built from them: <tt>"_* @rhymes:time"</tt>
+for a phrase whose last word rhymes with "time".</p>
 
 <h2><a name="examples">Examples from MSPH 12(3)</a></h2>
 

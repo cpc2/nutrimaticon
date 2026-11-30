@@ -25,6 +25,9 @@ class WordList {
   // Maps a list file; on failure returns false and sets *error.
   bool Open(std::string const& path, std::string* error);
 
+  // Builds a list in memory from entries (as for Write).
+  void Build(std::vector<std::vector<uint8_t>> entries);
+
   uint32_t root(bool reversed) const { return reversed ? rev_root : fwd_root; }
   uint32_t entries() const { return num_entries; }
 
@@ -43,6 +46,9 @@ class WordList {
   static bool Write(std::vector<std::vector<uint8_t>> entries,
                     std::string const& path, std::string* error);
 
+  // The contents of a list file for these entries.
+  static std::vector<char> Image(std::vector<std::vector<uint8_t>> entries);
+
   // The letter number of a character, or -1.
   static int Slot(unsigned char c) {
     if (c >= 'a' && c <= 'z') return c - 'a';
@@ -57,8 +63,11 @@ class WordList {
     uint32_t first, unused;
   };
 
+  bool Init(const char* data, size_t size);
+
   void* map = nullptr;
   size_t map_size = 0;
+  std::vector<char> owned;  // for lists built in memory
   const Node* nodes = nullptr;
   const uint32_t* edges = nullptr;
   uint32_t fwd_root = 0, rev_root = 0, num_entries = 0;

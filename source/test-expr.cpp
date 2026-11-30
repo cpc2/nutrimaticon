@@ -405,6 +405,152 @@ int main(int argc, char *argv[]) {
       "sred ",
       "redss ");
 
+  // Groups: {X:pattern} captures, {X} repeats it.
+  TestIndex(
+      "\"{X:_+} {X}\" ",
+      "bora bora ",
+      "bora bara ");
+
+  TestIndex(
+      "\"{X:___}{X}\" ",
+      "murmur ",
+      "murmor ");
+
+  TestIndex(  // nested repeats
+      "\"{X:_+}{Y:_+}{Y}{X}\"&_{4} ",
+      "abba ",
+      "abab ");
+
+  TestIndex(  // used before it's defined
+      "\"{X}a{X:b_}\" ",
+      "bcabc ",
+      "bcabd ");
+
+  TestIndex(  // captured by whichever occurrence comes first
+      "\"({X:a_}|q){X}\" ",
+      "qab ",
+      "qcd ");
+
+  TestIndex(  // with &
+      "\"{X:_+} {X}\"&_{6} ",
+      "bye bye ",
+      "bora bora ");
+
+  TestIndex(  // reversed
+      "~\"{X:ab_}{X}\" ",
+      "cbacba ",
+      "abcabc ");
+
+  TestIndex(  // unquoted: spaces anywhere around
+      "{X:_+}{X} ",
+      "bora bora ",
+      "bora bara ");
+
+  TestIndex(  // quantifiers still work next to groups
+      "\"{X:a{2}}b{X}\" ",
+      "aabaa ",
+      "aaba ");
+
+  TestIndex(  // a reversed occurrence
+      "\"{X:___}{~X}\" ",
+      "redder ",
+      "redred ");
+
+  TestIndex(  // the same, with ~
+      "\"{X:___+}(~{X})\" ",
+      "drawward ",
+      "references ");
+
+  TestIndex(  // reversed occurrence first
+      "\"{~X}{X:ab_}\" ",
+      "cbaabc ",
+      "abcabc ");
+
+  TestIndex(  // whole pattern reversed too
+      "~\"{X:ab_}{~X}\" ",
+      "abccba ",
+      "cbacba ");
+
+  TestIndex(  // a misprinted occurrence: one letter changed
+      "\"{X:_+} {`X}\" ",
+      "tick tock ",
+      "tick tick ");
+
+  TestIndex(  // not two
+      "\"{X:_+} {`X}\" ",
+      "zig zag ",
+      "tick tops ");
+
+  TestIndex(  // the same, with `
+      "\"{X:_+} (`{X})\" ",
+      "ping pong ",
+      "ping ping ");
+
+  TestIndex(  // unquoted
+      "{X:_+}(`{X}) ",
+      "ping pong ",
+      "ping ping ");
+
+  TestIndex(  // misprinted occurrence first: the group still fits its pattern
+      "\"{`X}{X:a_}\" ",
+      "bbab ",
+      "bbcb ");
+
+  TestIndex(  // the others still agree when the misprint is read first
+      "\"{~X}_*{X:_}{`X}\" ",
+      "aac ",
+      "abc ");
+
+  TestIndex(  // misprinted and reversed
+      "\"{X:___}{~`X}\" ",
+      "abcdba ",
+      "abccba ");
+
+  TestIndex(  // at most one letter changed
+      "\"{X:___} (?`{X})\" ",
+      "cat cot ",
+      "cat dog ");
+  TestIndex(
+      "\"{X:___} (?`{X})\" ",
+      "cat cat ",
+      "cat dog ");
+
+  TestParseFails("{X}");              // never defined
+  TestParseFails("{X:a}{`X}{`X}");    // misprinted twice
+  TestParseFails("{~X:a}{X}");        // defined reversed
+  TestParseFails("{X:a}{X:b}");       // defined twice
+  TestParseFails("{X:a}b&{X}c");      // on both sides of &
+  TestParseFails("<{X:a}{X}>");       // in two anagram parts
+  TestParseFails("`{X:ab}{X}");       // misprinted
+  TestParseFails("=ab={X:a}{X}");     // with pattern words
+  TestParseFails("{X:{Y:a}}{X}{Y}");  // a group inside a group
+
+  // Lists made from pronunciations (pron.txt).
+  {
+    FILE* fp = fopen("pron.txt", "w");
+    fputs("cat K AE1 T\nhat HH AE1 T\ndog D AO1 G\nknight N AY1 T\n"
+          "night N AY1 T\ndot D AA1 T\nkitten K IH1 T AH0 N\n", fp);
+    fclose(fp);
+  }
+  TestIndex(
+      "@rhymes:cat ",
+      "hat ",
+      "dog ");
+
+  TestIndex(  // the word itself isn't included
+      "@sounds:knight ",
+      "night ",
+      "knight ");
+
+  TestIndex(
+      "\"@syl:2\"|\"@syl:1\"&d_* ",
+      "kitten ",
+      "kit ");  // not in pron.txt
+
+  TestParseFails("@rhymes:qqq");  // no pronunciation
+  TestParseFails("@foo:bar");
+  remove("pron.txt");
+
   TestParseFails("@nosuchlist");
   TestParseFails("@");
   remove("color.list");

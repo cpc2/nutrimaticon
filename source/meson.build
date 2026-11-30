@@ -54,7 +54,7 @@ search_lib = library(
 
 lazy_expr_lib = library(
   'lazy-expr',
-  ['expr-lazy.cpp', 'word-list.cpp'],
+  ['expr-lazy.cpp', 'word-list.cpp', 'item-db.cpp'],
   link_with: [search_lib],
 )
 

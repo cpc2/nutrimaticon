@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -73,27 +74,41 @@ class DawgBuilder {
     return nodes.size() - 1;
   }
 
-  std::string Signature(int n) const {
-    std::string sig(1, nodes[n].terminal ? 'T' : 'N');
-    for (auto const& k : nodes[n].kids) {
-      sig += char(k.first);
-      sig.append(reinterpret_cast<const char*>(&k.second), sizeof(int));
+  // (The registry holds node ids, hashed and compared by what the nodes
+  // are, so that big lists don't need a copy of each node as its key.)
+  struct NodeHash {
+    std::vector<Node> const* nodes;
+    size_t operator()(int n) const {
+      Node const& node = (*nodes)[n];
+      uint64_t h = node.terminal ? 0x9e3779b97f4a7c15ULL : 0x6a09e667f3bcc909ULL;
+      for (auto const& k : node.kids) {
+        h ^= (uint64_t(k.first) << 32) | uint32_t(k.second);
+        h *= 0xff51afd7ed558ccdULL;
+        h ^= h >> 29;
+      }
+      return h;
     }
-    return sig;
-  }
+  };
+  struct NodeEq {
+    std::vector<Node> const* nodes;
+    bool operator()(int a, int b) const {
+      return (*nodes)[a].terminal == (*nodes)[b].terminal &&
+             (*nodes)[a].kids == (*nodes)[b].kids;
+    }
+  };
 
   // Merges the nodes on the current path below depth `keep` into the
   // registry of finished subtrees (bottom up, so their children already are).
   void Minimize(size_t keep) {
     for (size_t i = path.size() - 1; i > keep; --i) {
       int child = path[i];
-      std::string sig = Signature(child);
-      auto found = registry.find(sig);
+      auto found = registry.find(child);
       if (found != registry.end()) {
-        nodes[path[i - 1]].kids.back().second = found->second;
+        nodes[path[i - 1]].kids.back().second = *found;
         free_nodes.push_back(child);
       } else {
-        registry.emplace(std::move(sig), child);
+        nodes[child].kids.shrink_to_fit();
+        registry.insert(child);
       }
     }
     path.resize(keep + 1);
@@ -121,7 +136,8 @@ class DawgBuilder {
 
   std::vector<Node> nodes;
   std::vector<int> free_nodes;
-  std::unordered_map<std::string, int> registry;
+  std::unordered_set<int, NodeHash, NodeEq> registry{
+      1024, NodeHash{&nodes}, NodeEq{&nodes}};
   std::vector<int> path;  // nodes along the last entry, from the root
   std::vector<uint8_t> prev;
 };
@@ -152,15 +168,21 @@ bool WordList::Open(std::string const& path, std::string* error) {
     *error = "can't map " + path;
     return false;
   }
-  Header const* h = static_cast<Header const*>(map);
-  const size_t want = sizeof(Header) + size_t(h->node_count) * sizeof(Node) +
-                      size_t(h->edge_count) * sizeof(uint32_t);
-  if (memcmp(h->magic, kMagic, sizeof(kMagic)) != 0 || want != map_size ||
-      h->fwd_root >= h->node_count || h->rev_root >= h->node_count) {
+  if (!Init(static_cast<const char*>(map), map_size)) {
     *error = path + " is not a word list (or is damaged)";
     return false;
   }
-  nodes = reinterpret_cast<const Node*>(static_cast<const char*>(map) + sizeof(Header));
+  return true;
+}
+
+bool WordList::Init(const char* data, size_t size) {
+  Header const* h = reinterpret_cast<Header const*>(data);
+  const size_t want = sizeof(Header) + size_t(h->node_count) * sizeof(Node) +
+                      size_t(h->edge_count) * sizeof(uint32_t);
+  if (memcmp(h->magic, kMagic, sizeof(kMagic)) != 0 || want != size ||
+      h->fwd_root >= h->node_count || h->rev_root >= h->node_count)
+    return false;
+  nodes = reinterpret_cast<const Node*>(data + sizeof(Header));
   edges = reinterpret_cast<const uint32_t*>(nodes + h->node_count);
   fwd_root = h->fwd_root;
   rev_root = h->rev_root;
@@ -168,41 +190,21 @@ bool WordList::Open(std::string const& path, std::string* error) {
   return true;
 }
 
+void WordList::Build(std::vector<std::vector<uint8_t>> entries) {
+  owned = Image(std::move(entries));
+  Init(owned.data(), owned.size());
+}
+
 bool WordList::Write(std::vector<std::vector<uint8_t>> entries,
                      std::string const& path, std::string* error) {
-  std::sort(entries.begin(), entries.end());
-  entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
-
-  std::vector<OutNode> nodes;
-  std::vector<uint32_t> edges;
-  DawgBuilder forward;
-  for (auto const& e : entries) forward.Add(e);
-  const uint32_t fwd_root = forward.Export(&nodes, &edges);
-
-  for (auto& e : entries) std::reverse(e.begin(), e.end());
-  std::sort(entries.begin(), entries.end());
-  DawgBuilder backward;
-  for (auto const& e : entries) backward.Add(e);
-  const uint32_t rev_root = backward.Export(&nodes, &edges);
-
-  Header h;
-  memcpy(h.magic, kMagic, sizeof(kMagic));
-  h.node_count = nodes.size();
-  h.edge_count = edges.size();
-  h.fwd_root = fwd_root;
-  h.rev_root = rev_root;
-  h.entries = entries.size();
-  h.unused = 0;
-
+  const std::vector<char> image = Image(std::move(entries));
   const std::string tmp = path + ".tmp";
   FILE* fp = fopen(tmp.c_str(), "wb");
   if (fp == NULL) {
     *error = "can't write " + tmp;
     return false;
   }
-  bool ok = fwrite(&h, sizeof(h), 1, fp) == 1 &&
-            fwrite(nodes.data(), sizeof(OutNode), nodes.size(), fp) == nodes.size() &&
-            fwrite(edges.data(), sizeof(uint32_t), edges.size(), fp) == edges.size();
+  bool ok = fwrite(image.data(), 1, image.size(), fp) == image.size();
   ok = (fclose(fp) == 0) && ok;
   if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
     remove(tmp.c_str());
@@ -210,4 +212,47 @@ bool WordList::Write(std::vector<std::vector<uint8_t>> entries,
     return false;
   }
   return true;
+}
+
+std::vector<char> WordList::Image(std::vector<std::vector<uint8_t>> entries) {
+  std::sort(entries.begin(), entries.end());
+  entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+
+  std::vector<OutNode> nodes;
+  std::vector<uint32_t> edges;
+  uint32_t fwd_root, rev_root;
+  {  // (Each builder is freed when done, for big lists.)
+    DawgBuilder forward;
+    for (auto const& e : entries) forward.Add(e);
+    fwd_root = forward.Export(&nodes, &edges);
+  }
+  for (auto& e : entries) std::reverse(e.begin(), e.end());
+  std::sort(entries.begin(), entries.end());
+  {
+    DawgBuilder backward;
+    for (auto const& e : entries) backward.Add(e);
+    rev_root = backward.Export(&nodes, &edges);
+  }
+  const size_t num_entries = entries.size();
+  entries.clear();
+  entries.shrink_to_fit();
+
+  Header h;
+  memcpy(h.magic, kMagic, sizeof(kMagic));
+  h.node_count = nodes.size();
+  h.edge_count = edges.size();
+  h.fwd_root = fwd_root;
+  h.rev_root = rev_root;
+  h.entries = num_entries;
+  h.unused = 0;
+
+  std::vector<char> image(sizeof(h) + nodes.size() * sizeof(OutNode) +
+                          edges.size() * sizeof(uint32_t));
+  char* p = image.data();
+  memcpy(p, &h, sizeof(h));
+  p += sizeof(h);
+  if (!nodes.empty()) memcpy(p, nodes.data(), nodes.size() * sizeof(OutNode));
+  p += nodes.size() * sizeof(OutNode);
+  if (!edges.empty()) memcpy(p, edges.data(), edges.size() * sizeof(uint32_t));
+  return image;
 }

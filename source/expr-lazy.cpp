@@ -2,14 +2,17 @@
 #include "search.h"
 #include "expr-lazy.h"
 #include "word-list.h"
+#include "item-db.h"
 
 #include <assert.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -33,7 +36,29 @@ enum Kind : unsigned char {
   K_NOT,    // anything a doesn't match
   K_HAM,    // a string a matches with exactly one letter changed (misprint)
   K_DICT,   // the rest of an entry of word list a, from its node b
+  K_GREF,   // an occurrence of group a ({X}), not yet captured
+  K_GCAP,   // capturing group kids[0]: inner a, then the rest b (see Cat)
+  K_GLIT,   // the rest of captured text a (see texts), from position b
+            // (backwards from its end if set is 1)
 };
+
+// Groups ({X:pattern} and {X}) are strings captured once and repeated.
+// Every occurrence of a group matches the same string, which the group's
+// pattern must match, and whichever occurrence the matching reaches first
+// captures it. A capture in progress is a K_GCAP term holding what it has
+// read so far (kids[1], an id in a shared table of texts) and everything
+// after it: Cat moves whatever follows a capture into it, so when the
+// capture ends, every other occurrence (which can only be in the rest, as
+// the parser keeps each group's occurrences on one side of &, inside one
+// anagram...) becomes that text (K_GLIT).
+//
+// An occurrence can also be the group reversed ({~X}, or X under ~) or
+// misprinted ({`X}), each its own group id (see GroupRev): they capture
+// with the group's pattern reversed or misprinted, and when one captures,
+// the others become the text read the other way round, or a misprint of
+// it (and a misprinted occurrence that captured makes the rest a misprint
+// of what it read that the pattern also matches). So reversing a pattern
+// (for searching backward) only needs to swap the reversed ids.
 
 // Pattern-word letters (written inside =...=, as in "=abccba=") stand for
 // one letter each: the same variable is always the same letter, and
@@ -66,6 +91,7 @@ struct Node {
   bool nullable;
   bool has_and;        // contains K_AND somewhere (only then can it be empty)
   bool has_var;        // contains K_VAR somewhere (derived by substitution)
+  bool has_group;      // contains K_GREF or K_GCAP somewhere
   uint32_t vars;       // the variables it contains, a bit each
   signed char live;    // 0 = unknown, 1 = live, 2 = assumed live, -1 = dead
   uint64_t set;        // K_SET: bit per slot
@@ -214,6 +240,13 @@ class LazyExprEngine {
       case K_NOT: n.nullable = !nodes[n.a].nullable; break;
       case K_HAM: n.nullable = false; break;
       case K_DICT: n.nullable = WordList::terminal(n.set); break;
+      case K_GREF: n.nullable = false; break;  // (groups aren't empty)
+      case K_GLIT: n.nullable = false; break;
+      case K_GCAP:
+        // (With the capture ended, the other occurrences are non-empty text,
+        // as they were non-empty groups, so the rest is nullable as it is.)
+        n.nullable = nodes[n.a].nullable && nodes[n.b].nullable;
+        break;
       case K_CAT: n.nullable = nodes[n.a].nullable && nodes[n.b].nullable; break;
       case K_STAR: n.nullable = true; break;
       case K_OR:
@@ -237,10 +270,20 @@ class LazyExprEngine {
     // do. So any term without K_AND (other than K_EMPTY) can still match.
     n.has_and = (n.kind == K_AND);
     n.vars = (n.kind == K_VAR) ? uint32_t(1) << n.a : 0;
-    if (n.kind == K_CAT || n.kind == K_STAR || n.kind == K_EXCL ||
+    n.has_group = false;
+    if (n.kind == K_GREF) {
+      n.has_group = true;
+    } else if (n.kind == K_GCAP) {
+      // (Like any operator but K_AND, a capture can match if its parts can.)
+      n.has_and = nodes[n.a].has_and || nodes[n.b].has_and;
+      n.has_group = true;
+    } else if (n.kind == K_GLIT) {
+      // (nothing)
+    } else if (n.kind == K_CAT || n.kind == K_STAR || n.kind == K_EXCL ||
         n.kind == K_NOT || n.kind == K_HAM) {
       n.has_and = nodes[n.a].has_and || (n.b >= 0 && nodes[n.b].has_and);
       n.vars = nodes[n.a].vars | (n.b >= 0 ? nodes[n.b].vars : 0);
+      n.has_group = nodes[n.a].has_group || (n.b >= 0 && nodes[n.b].has_group);
       // (Like K_AND, these can match nothing even when a matches something.)
       if (n.kind == K_NOT || n.kind == K_HAM) n.has_and = true;
     } else if (n.kind == K_PERM) {
@@ -248,12 +291,14 @@ class LazyExprEngine {
         if (PermCount(n, i) > 0) {
           n.has_and = n.has_and || nodes[perm_parts[n.a][i]].has_and;
           n.vars |= nodes[perm_parts[n.a][i]].vars;
+          n.has_group = n.has_group || nodes[perm_parts[n.a][i]].has_group;
         }
       }
     } else if (n.kind != K_VAR) {
       for (Id k : n.kids) {
         n.has_and = n.has_and || nodes[k].has_and;
         n.vars |= nodes[k].vars;
+        n.has_group = n.has_group || nodes[k].has_group;
       }
     }
     n.has_var = (n.vars != 0);
@@ -268,6 +313,12 @@ class LazyExprEngine {
       case K_NOT: n.first = ALL_SLOTS; break;
       case K_HAM: n.first = nodes[n.a].first | NONSPACE; break;
       case K_DICT: n.first = n.set & ALL_SLOTS; break;
+      case K_GREF: n.first = ALL_SLOTS; break;  // (may be parsed before {X:...})
+      case K_GLIT: n.first = uint64_t(1) << LitAt(n.a, n.b, n.set); break;
+      case K_GCAP:
+        // (The rest's own first characters, or any for a group in it.)
+        n.first = nodes[n.a].first | (nodes[n.a].nullable ? nodes[n.b].first : 0);
+        break;
       case K_CAT:
         n.first = nodes[n.a].first |
                   (nodes[n.a].nullable ? nodes[n.b].first : 0);
@@ -334,6 +385,20 @@ class LazyExprEngine {
       Id aa = nodes[a].a, ab = nodes[a].b;
       return Cat(aa, Cat(ab, b));  // keep concatenations right-associated
     }
+    if (nodes[a].kind == K_GCAP) {  // what follows a capture goes into it
+      const int group = nodes[a].kids[0], text = nodes[a].kids[1];
+      return GCap(group, nodes[a].a, text, Cat(nodes[a].b, b));
+    }
+    if (nodes[a].kind == K_OR && nodes[a].has_group) {
+      const std::vector<Id> kids = nodes[a].kids;
+      bool capturing = false;
+      for (Id k : kids) capturing = capturing || nodes[k].kind == K_GCAP;
+      if (capturing) {  // (so captures inside alternatives get the rest too)
+        std::vector<Id> cats;
+        for (Id k : kids) cats.push_back(Cat(k, b));
+        return Or(cats);
+      }
+    }
     Node n = {};
     n.kind = K_CAT;
     n.a = a;
@@ -387,15 +452,453 @@ class LazyExprEngine {
     return Intern(n);
   }
 
+  // Groups: the pattern of each ({X:pattern}) as plain occurrences match
+  // it (0-25), reversed (26-51), misprinted (52-77), and both (78-103).
+  std::vector<Id> group_expr = std::vector<Id>(104, -1);
+  bool in_group_def = false;
+
+  static bool GroupRev(int g) { return (g / 26) % 2 == 1; }
+  static bool GroupHam(int g) { return g >= 52; }
+  static int ReversedGroup(int g) { return GroupRev(g) ? g - 26 : g + 26; }
+
+  // A group occurrence t ({X}, or unquoted, with spaces around) misprinted
+  // ({`X}), or -1 if t isn't one.
+  Id MisprintedGroup(Id t) {
+    Node const& n = nodes[t];
+    if (n.kind == K_GREF) return GroupHam(n.a) ? -1 : GRef(n.a + 52);
+    if (n.kind == K_CAT && n.a == space_star && nodes[n.b].kind == K_CAT &&
+        nodes[n.b].b == space_star) {
+      const Id inner = MisprintedGroup(nodes[n.b].a);
+      if (inner >= 0 && nodes[nodes[n.b].a].kind == K_GREF)
+        return Cat(space_star, Cat(inner, space_star));
+    }
+    return -1;
+  }
+
+  // Whether p (at a '{') starts a group rather than a {m,n} count.
+  static bool IsGroupStart(const char* p) {
+    for (++p; *p == '~' || *p == '`'; ++p) {}
+    return *p >= 'A' && *p <= 'Z';
+  }
+
+  // The other occurrences' patterns, from the plain ones.
+  void FillGroupExprs() {
+    for (int g = 0; g < 26; ++g) {
+      if (group_expr[g] < 0) continue;
+      if (group_expr[g + 26] < 0) group_expr[g + 26] = Reverse(group_expr[g]);
+      if (group_expr[g + 52] < 0) group_expr[g + 52] = Ham(group_expr[g]);
+      if (group_expr[g + 78] < 0) group_expr[g + 78] = Ham(group_expr[g + 26]);
+    }
+  }
+
+  // An occurrence of group `group`, which (if `misread` isn't -1) must also
+  // be one letter off from that text, read by a misprinted occurrence (set
+  // is 1 if the two read in opposite directions).
+  Id GRef(int group, int misread = -1, bool opposite = false) {
+    Node n = {};
+    n.kind = K_GREF;
+    n.a = group;
+    n.b = misread;
+    n.set = opposite ? 1 : 0;
+    return Intern(n);
+  }
+
+  // What an occurrence (a K_GREF term) may capture.
+  Id GroupPattern(Id ref) {
+    // (Copied, as making terms can move nodes.)
+    const int group = nodes[ref].a, misread = nodes[ref].b;
+    const bool opposite = nodes[ref].set != 0;
+    if (misread < 0) return group_expr[group];
+    return And(std::vector<Id>{Ham(GLit(misread, 0, opposite)), group_expr[group]});
+  }
+
+  // Captured texts, as a tree: text i is text text_parent[i] followed by
+  // letter text_letter[i] (text 0 is empty), so each capture state holds
+  // one id.
+  std::vector<int> text_parent = {-1}, text_letter = {-1}, text_size = {0};
+  std::unordered_map<int64_t, int> text_ids;
+
+  int Extend(int text, int slot) {
+    const int64_t key = int64_t(text) * NSLOTS + slot;
+    auto found = text_ids.find(key);
+    if (found != text_ids.end()) return found->second;
+    text_parent.push_back(text);
+    text_letter.push_back(slot);
+    text_size.push_back(text_size[text] + 1);
+    text_ids[key] = text_parent.size() - 1;
+    return text_parent.size() - 1;
+  }
+
+  // Letter `at` of a text (by walking back from its end: texts are short).
+  int TextAt(int text, int at) {
+    for (int steps = text_size[text] - 1 - at; steps > 0; --steps) text = text_parent[text];
+    return text_letter[text];
+  }
+
+  // Letter `at` of a text read forward, or backward if `reversed`.
+  int LitAt(int text, int at, bool reversed) {
+    return TextAt(text, reversed ? text_size[text] - 1 - at : at);
+  }
+
+  // Capturing `group`, having read `text` so far, with `inner` left of its
+  // pattern and `rest` after it.
+  Id GCap(int group, Id inner, int text, Id rest) {
+    // (Index entries are short; without a limit, liveness checks could
+    // explore ever longer captures.)
+    const int kMaxGroup = 60;
+    if (inner == EMPTY || rest == EMPTY || text_size[text] > kMaxGroup) return EMPTY;
+    Node n = {};
+    n.kind = K_GCAP;
+    n.a = inner;
+    n.b = rest;
+    n.kids = {group, text};
+    return Intern(n);
+  }
+
+  // The rest of a captured text, from position `at` (counting from its end
+  // and going backward if `reversed`).
+  Id GLit(int text, int at, bool reversed) {
+    if (at >= text_size[text]) return EPS;
+    Node n = {};
+    n.kind = K_GLIT;
+    n.a = text;
+    n.b = at;
+    n.set = reversed ? 1 : 0;
+    return Intern(n);
+  }
+
+  // What occurrence `other` of a group must be, once occurrence `group`
+  // (of the same letter) has captured `text`.
+  Id BoundOccurrence(int other, int group, int text) {
+    const bool opposite = GroupRev(other) != GroupRev(group);
+    if (GroupHam(group) && !GroupHam(other)) {
+      // (The text was a misprint of the group's, which the others must
+      // still agree on: the first of them reached captures it.)
+      return GRef(other, text, opposite);
+    }
+    const Id lit = GLit(text, 0, opposite);
+    if (GroupHam(other)) return Ham(lit);
+    return lit;  // (Only one occurrence of a group is misprinted.)
+  }
+
+  // Term t with every occurrence of `group`'s letter replaced by what
+  // capturing `text` makes it.
+  Id BindGroup(Id t, int group, int text) {
+    std::unordered_map<Id, Id> memo;
+    return BindGroupRec(t, group, text, &memo);
+  }
+
+  Id BindGroupRec(Id t, int group, int text, std::unordered_map<Id, Id>* memo) {
+    if (!nodes[t].has_group) return t;
+    auto found = memo->find(t);
+    if (found != memo->end()) return found->second;
+    const Kind kind = nodes[t].kind;
+    const Id a = nodes[t].a, b = nodes[t].b;
+    const std::vector<Id> kids = nodes[t].kids;
+    Id out = t;
+    switch (kind) {
+      case K_GREF:
+        if (a % 26 == group % 26) out = BoundOccurrence(a, group, text);
+        break;
+      case K_GCAP:
+        out = GCap(kids[0], BindGroupRec(a, group, text, memo), kids[1],
+                   BindGroupRec(b, group, text, memo));
+        break;
+      case K_CAT:
+        out = Cat(BindGroupRec(a, group, text, memo), BindGroupRec(b, group, text, memo));
+        break;
+      case K_STAR:
+        out = Star(BindGroupRec(a, group, text, memo));
+        break;
+      case K_OR: {
+        std::vector<Id> bound;
+        for (Id k : kids) bound.push_back(BindGroupRec(k, group, text, memo));
+        out = Or(bound);
+        break;
+      }
+      default:
+        // (&, anagrams, ! and misprints hold all occurrences of their
+        // groups, so other groups' captures never reach inside them.)
+        break;
+    }
+    (*memo)[t] = out;
+    return out;
+  }
+
+  // How many times each group (A-Z) occurs in t, adding to counts (and
+  // its misprinted occurrences to counts[26 + group], if counts has room).
+  void CountGroups(Id t, std::vector<int>* counts) {
+    if (!nodes[t].has_group) return;
+    Node const& n = nodes[t];
+    switch (n.kind) {
+      case K_GREF:
+        ++(*counts)[n.a % 26];
+        if (GroupHam(n.a) && counts->size() >= 52) ++(*counts)[26 + n.a % 26];
+        break;
+      case K_CAT: CountGroups(n.a, counts); CountGroups(n.b, counts); break;
+      case K_STAR: case K_NOT: case K_HAM: case K_EXCL: CountGroups(n.a, counts); break;
+      case K_OR: case K_AND: {
+        const std::vector<Id> kids = n.kids;
+        for (Id k : kids) CountGroups(k, counts);
+        break;
+      }
+      case K_PERM: {
+        const int def = n.a;
+        for (size_t i = 0; i < perm_parts[def].size(); ++i)
+          for (int c = PermCount(nodes[t], i); c > 0; --c)
+            CountGroups(perm_parts[def][i], counts);
+        break;
+      }
+      default: break;
+    }
+  }
+
+  // Checks that every group is defined, and that each operand of &, part
+  // of an anagram, and pattern under ! or a misprint has either all or none
+  // of the occurrences of each group (see K_GCAP). Sets error if not.
+  bool CheckGroups(Id pattern) {
+    std::vector<int> total(52, 0);
+    CountGroups(pattern, &total);
+    for (int g = 0; g < 26; ++g) {
+      if (total[g] > 0 && group_expr[g] < 0) {
+        error = std::string("group ") + char('A' + g) + " is never defined (as {" +
+                char('A' + g) + ":pattern})";
+        return false;
+      }
+      // (Two misprints of a group could each capture first, and then
+      // neither says what the group itself is.)
+      if (total[26 + g] > 1) {
+        error = std::string("only one {`") + char('A' + g) + "} (misprinted) per group";
+        return false;
+      }
+    }
+    total.resize(26);
+    FillGroupExprs();
+    std::unordered_map<Id, bool> seen;
+    return CheckScopes(pattern, total, &seen);
+  }
+
+  bool CheckScopes(Id t, std::vector<int> const& total,
+                   std::unordered_map<Id, bool>* seen) {
+    if (!nodes[t].has_group || seen->count(t)) return true;
+    (*seen)[t] = true;
+    const Node n = nodes[t];
+    std::vector<Id> parts;  // operands that must hold all of their groups
+    std::vector<Id> inside;  // everything to check further
+    switch (n.kind) {
+      case K_CAT: inside = {n.a, n.b}; break;
+      case K_STAR: case K_EXCL: inside = {n.a}; break;
+      case K_OR: inside = n.kids; break;
+      case K_AND: parts = inside = n.kids; break;
+      case K_NOT: case K_HAM: parts = inside = {n.a}; break;
+      case K_PERM:
+        for (size_t i = 0; i < perm_parts[n.a].size(); ++i) {
+          for (int c = PermCount(n, i); c > 0; --c) parts.push_back(perm_parts[n.a][i]);
+          inside.push_back(perm_parts[n.a][i]);
+        }
+        break;
+      default: break;
+    }
+    for (Id part : parts) {
+      std::vector<int> counts(26, 0);
+      CountGroups(part, &counts);
+      for (int g = 0; g < 26; ++g) {
+        if (counts[g] > 0 && counts[g] != total[g]) {
+          error = std::string("every {") + char('A' + g) + "} must be on the same "
+                  "side of &, in the same anagram part, and under the same ! "
+                  "(and misprints can't have groups)";
+          return false;
+        }
+      }
+    }
+    for (Id k : inside)
+      if (!CheckScopes(k, total, seen)) return false;
+    return true;
+  }
+
   // Word lists ("@name"), loaded from list_dir as patterns use them.
   std::string list_dir = ".";
   std::vector<std::unique_ptr<WordList>> lists;
   std::unordered_map<std::string, int> list_ids;
   std::string error;  // why parsing failed, if it wasn't a syntax error
 
+  // Pronunciations (pron.txt in the list directory: "word PH ON EMES" with
+  // stress digits on vowels, from the CMU Pronouncing Dictionary), loaded
+  // when a pattern first uses @rhymes:, @sounds: or @syl:.
+  std::vector<std::pair<std::string, std::vector<std::string>>> prons;
+  bool prons_loaded = false;
+
+  bool LoadProns() {
+    if (prons_loaded) return !prons.empty();
+    prons_loaded = true;
+    FILE* fp = fopen((list_dir + "/pron.txt").c_str(), "r");
+    if (fp == NULL) return false;
+    char* line = NULL;
+    size_t alloc = 0;
+    while (getline(&line, &alloc, fp) >= 0) {
+      std::vector<std::string> fields;
+      for (char* tok = strtok(line, " \t\n"); tok; tok = strtok(NULL, " \t\n"))
+        fields.push_back(tok);
+      if (fields.size() < 2) continue;
+      std::string word = fields[0];
+      for (char& c : word) if (c == '_') c = ' ';  // (multi-word entries)
+      fields.erase(fields.begin());
+      prons.emplace_back(word, fields);
+    }
+    free(line);
+    fclose(fp);
+    return !prons.empty();
+  }
+
+  static bool IsVowel(std::string const& phone) {
+    return !phone.empty() && phone.back() >= '0' && phone.back() <= '9';
+  }
+
+  // The part of a pronunciation that rhymes: from the last stressed vowel
+  // (or the last vowel) to the end, without stress marks.
+  static std::string RhymePart(std::vector<std::string> const& phones) {
+    int at = -1;
+    for (int pass = 0; pass < 3 && at < 0; ++pass) {
+      for (int i = phones.size() - 1; i >= 0 && at < 0; --i) {
+        const char s = phones[i].back();
+        if ((pass == 0 && s == '1') || (pass == 1 && s == '2') ||
+            (pass == 2 && IsVowel(phones[i])))
+          at = i;
+      }
+    }
+    if (at < 0) return "";
+    std::string out;
+    for (size_t i = at; i < phones.size(); ++i) {
+      std::string p = phones[i];
+      if (IsVowel(p)) p.pop_back();
+      out += p + " ";
+    }
+    return out;
+  }
+
+  static std::string Joined(std::vector<std::string> const& phones) {
+    std::string out;
+    for (std::string const& p : phones) out += p + " ";
+    return out;
+  }
+
+  // A word list made from the pronunciations, or -1 (and error) if `name`
+  // isn't one of these.
+  int SoundList(std::string const& name) {
+    const size_t colon = name.find(':');
+    if (colon == std::string::npos) return -1;
+    const std::string kind = name.substr(0, colon), arg = name.substr(colon + 1);
+    if (kind != "rhymes" && kind != "sounds" && kind != "syl") return -1;
+    if (!LoadProns()) {
+      error = "no pronunciations for @" + kind + ": (pron.txt is missing)";
+      return -2;
+    }
+    std::vector<std::vector<uint8_t>> entries;
+    auto add = [&](std::string const& word) {
+      std::vector<uint8_t> entry;
+      for (char c : word) {
+        if (WordList::Slot(c) < 0) return;  // (pron.txt should be normalized)
+        entry.push_back(WordList::Slot(c));
+      }
+      entries.push_back(std::move(entry));
+    };
+    if (kind == "syl") {
+      const int want = atoi(arg.c_str());
+      for (auto const& p : prons)
+        if (std::count_if(p.second.begin(), p.second.end(), IsVowel) == want)
+          add(p.first);
+    } else {
+      std::vector<std::string> keys;
+      for (auto const& p : prons)
+        if (p.first == arg)
+          keys.push_back(kind == "rhymes" ? RhymePart(p.second) : Joined(p.second));
+      if (keys.empty()) {
+        error = "no pronunciation for \"" + arg + "\" (try another spelling)";
+        return -2;
+      }
+      for (auto const& p : prons) {
+        if (p.first == arg) continue;
+        const std::string key = kind == "rhymes" ? RhymePart(p.second) : Joined(p.second);
+        if (!key.empty() && std::find(keys.begin(), keys.end(), key) != keys.end())
+          add(p.first);
+      }
+    }
+    std::unique_ptr<WordList> list(new WordList);
+    list->Build(std::move(entries));
+    lists.push_back(std::move(list));
+    list_ids[name] = lists.size() - 1;
+    return lists.size() - 1;
+  }
+
+  // Qualified lists (@actor:american:male): the names of the items in the
+  // category with all the qualifiers, from the item database (itemdb.bin).
+  std::unique_ptr<ItemDb> item_db;
+  bool item_db_tried = false;
+
+  int ItemList(std::string const& name) {
+    if (!item_db_tried) {
+      item_db_tried = true;
+      std::unique_ptr<ItemDb> db(new ItemDb);
+      std::string why;
+      if (db->Open(list_dir + "/itemdb.bin", &why)) item_db = std::move(db);
+    }
+    std::vector<std::string> words;
+    size_t at = 0;
+    for (size_t colon; (colon = name.find(':', at)) != std::string::npos; at = colon + 1)
+      words.push_back(name.substr(at, colon - at));
+    words.push_back(name.substr(at));
+    if (!item_db) {
+      error = "no item database for @" + name + " (itemdb.bin is missing)";
+      return -1;
+    }
+    std::vector<uint32_t> keys = item_db->Keys("cat:" + words[0]);
+    if (keys.empty()) {
+      error = "@" + words[0] + " can't be qualified (only categories of things can)";
+      return -1;
+    }
+    std::vector<uint32_t> items = item_db->Items(keys);
+    for (size_t i = 1; i < words.size(); ++i) {
+      keys = item_db->Keys(words[i]);
+      if (keys.empty()) {
+        error = "unknown qualifier \"" + words[i] + "\" in @" + name;
+        return -1;
+      }
+      std::vector<uint32_t> with = item_db->Items(keys), both;
+      std::set_intersection(items.begin(), items.end(), with.begin(), with.end(),
+                            std::back_inserter(both));
+      items.swap(both);
+    }
+    std::vector<std::vector<uint8_t>> entries;
+    for (uint32_t item : items) {
+      const std::string names = item_db->Names(item);
+      std::vector<uint8_t> entry;
+      bool ok = true;
+      for (char c : names) {
+        if (c == '\n') {
+          if (ok && !entry.empty()) entries.push_back(entry);
+          entry.clear();
+          ok = true;
+        } else if (WordList::Slot(c) < 0) {
+          ok = false;
+        } else {
+          entry.push_back(WordList::Slot(c));
+        }
+      }
+    }
+    std::unique_ptr<WordList> list(new WordList);
+    list->Build(std::move(entries));
+    lists.push_back(std::move(list));
+    list_ids[name] = lists.size() - 1;
+    return lists.size() - 1;
+  }
+
   int LoadList(std::string const& name) {
     auto found = list_ids.find(name);
     if (found != list_ids.end()) return found->second;
+    const int sound = SoundList(name);
+    if (sound >= 0) return sound;
+    if (sound == -2) return -1;
+    if (name.find(':') != std::string::npos) return ItemList(name);
     std::unique_ptr<WordList> list(new WordList);
     std::string why;
     if (!list->Open(list_dir + "/" + name + ".list", &why)) {
@@ -548,6 +1051,17 @@ class LazyExprEngine {
       case K_HAM:
         out = Ham(Reverse(nodes[n].a));
         break;
+      case K_GREF: {
+        const int g = ReversedGroup(nodes[n].a);
+        if (group_expr[g] < 0 && group_expr[nodes[n].a] >= 0)
+          group_expr[g] = Reverse(group_expr[nodes[n].a]);
+        out = GRef(g);
+        break;
+      }
+      case K_GCAP:
+      case K_GLIT:
+        assert(false);  // (only parsed patterns get reversed)
+        break;
       case K_DICT: {
         // (Only whole lists get reversed, before any searching.)
         WordList const& list = *lists[nodes[n].a];
@@ -600,6 +1114,11 @@ class LazyExprEngine {
       case K_EPS: case K_STAR: case K_NOT: out = 0; break;
       case K_HAM: out = MinLetters(node.a, memo); break;
       case K_DICT: out = WordList::terminal(node.set) ? 0 : 1; break;
+      case K_GREF:
+        out = std::max(1, group_expr[node.a] >= 0 ? MinLetters(group_expr[node.a], memo) : 1);
+        break;
+      case K_GCAP: out = 0; break;
+      case K_GLIT: out = text_size[node.a] - node.b; break;
       case K_SET: out = ((node.set >> SlotOf(' ')) & 1) ? 0 : 1; break;
       case K_VAR: out = 1; break;
       case K_EXCL: out = MinLetters(node.a, memo); break;
@@ -890,6 +1409,10 @@ class LazyExprEngine {
 
   Id Derive(Id n, int slot) {
     assert(!nodes[n].has_var);
+    // (Characters that can't start a match need no work, nor a row in the
+    // table: with big word lists, most terms are only ever asked about
+    // characters their list entries don't have.)
+    if (!((nodes[n].first >> slot) & 1)) return EMPTY;
     if (nodes[n].trans < 0) nodes[n].trans = trans.AddRow();
     Id memo = trans.at(nodes[n].trans, slot);
     if (memo != UNKNOWN) return memo;
@@ -924,6 +1447,31 @@ class LazyExprEngine {
       case K_NOT:
         out = Not(Derive(nodes[n].a, slot));
         break;
+
+      case K_GREF: {
+        // The first occurrence reached captures the group.
+        const int g = nodes[n].a;
+        out = GCap(g, Derive(GroupPattern(n), slot), Extend(0, slot), EPS);
+        break;
+      }
+
+      case K_GCAP: {
+        // Either the capture goes on, or it ended before this character.
+        const Id inner = nodes[n].a, rest = nodes[n].b;
+        const int group = nodes[n].kids[0], text = nodes[n].kids[1];
+        Id more = GCap(group, Derive(inner, slot), Extend(text, slot), rest);
+        Id done = nodes[inner].nullable
+                      ? Derive(BindGroup(rest, group, text), slot) : EMPTY;
+        out = Or(more, done);
+        break;
+      }
+
+      case K_GLIT: {
+        const int text = nodes[n].a, at = nodes[n].b;
+        const bool reversed = nodes[n].set != 0;
+        if (LitAt(text, at, reversed) == slot) out = GLit(text, at + 1, reversed);
+        break;
+      }
 
       case K_DICT:
         if ((nodes[n].set >> slot) & 1)
@@ -1003,11 +1551,48 @@ class LazyExprEngine {
   // search over derivatives, with a work budget.
   //
 
+  // What a liveness check looks at instead of a term with groups: each
+  // group replaced by its plain pattern, dropping the requirement that
+  // occurrences be the same text (and the text a capture has read so far,
+  // which makes every capture state new, so a search through them would
+  // only stop at its budget). This matches more, so it can keep dead ends,
+  // but never prunes a live state.
+  std::unordered_map<Id, Id> live_proxies;
+
+  Id LiveProxy(Id t) {
+    if (!nodes[t].has_group) return t;
+    auto found = live_proxies.find(t);
+    if (found != live_proxies.end()) return found->second;
+    const Node n = nodes[t];
+    Id out = t;
+    switch (n.kind) {
+      case K_GREF: out = GroupPattern(t); break;
+      case K_GCAP: out = Cat(LiveProxy(n.a), LiveProxy(n.b)); break;
+      case K_CAT: out = Cat(LiveProxy(n.a), LiveProxy(n.b)); break;
+      case K_STAR: out = Star(LiveProxy(n.a)); break;
+      case K_OR: case K_AND: {
+        std::vector<Id> kids;
+        for (Id k : n.kids) kids.push_back(LiveProxy(k));
+        out = (n.kind == K_OR) ? Or(kids) : And(kids);
+        break;
+      }
+      default: break;  // (! and misprints of groups would flip; anagrams rare)
+    }
+    live_proxies[t] = out;
+    return out;
+  }
+
   bool Live(Id start) {
     signed char known = nodes[start].live;
     if (known != 0) return known > 0;
     if (live_work >= LIVE_TOTAL_BUDGET || live_nodes >= LIVE_TOTAL_NODES)
       return true;
+    const Id proxy = LiveProxy(start);
+    if (proxy != start) {
+      const bool live = Live(proxy);
+      nodes[start].live = live ? 2 : -1;
+      return live;
+    }
 
     ++live_checks;
     if (++generation == 0) {
@@ -1031,7 +1616,7 @@ class LazyExprEngine {
         stack.pop_back();
         continue;
       }
-      Id next = Next(top.node, top.slot++);
+      Id next = LiveProxy(Next(top.node, top.slot++));
       if (nodes[next].live < 0 || nodes[next].visit == generation) continue;
       if (nodes[next].live > 0) {
         found = true;
@@ -1149,8 +1734,18 @@ class LazyExprEngine {
       switch (pre.op) {
         case '!': *out = Not(*out); break;
         case '~': *out = Reverse(*out); break;
-        case '`': *out = And(Ham(*out), Not(*out)); break;
-        case '?': *out = Or(*out, Ham(*out)); break;
+        case '`': {
+          // (`{X} is {`X}, a misprint of the group's text, which can't be
+          // the text itself.)
+          const Id group = MisprintedGroup(*out);
+          *out = group >= 0 ? group : And(Ham(*out), Not(*out));
+          break;
+        }
+        case '?': {
+          const Id group = MisprintedGroup(*out);
+          *out = Or(*out, group >= 0 ? group : Ham(*out));
+          break;
+        }
         case ':': *out = And(*out, Letters(pre.min, pre.max)); break;
       }
     }
@@ -1216,7 +1811,7 @@ class LazyExprEngine {
       min = 0;
       max = 1;
       ++p;
-    } else if (*p == '{') {
+    } else if (*p == '{' && !IsGroupStart(p)) {
       min = strtoul(p + 1, (char**) &p, 10);
       if (*p == ',' && *(p + 1) == '}') {
         max = INT_MAX;
@@ -1267,11 +1862,58 @@ class LazyExprEngine {
       in_block = false;
       if (p == NULL || *p != '=') return NULL;
       return p + 1;
+    } else if (*p == '{' && IsGroupStart(p)) {
+      // A group: {X} or {X:pattern}, or {~X} (reversed), {`X} (misprinted).
+      bool reversed = false, misprinted = false;
+      for (++p; *p == '~' || *p == '`'; ++p) {
+        if (*p == '~') reversed = !reversed;
+        if (*p == '`') {
+          if (misprinted) return NULL;
+          misprinted = true;
+        }
+      }
+      if (!(*p >= 'A' && *p <= 'Z')) return NULL;
+      const int g = *p - 'A';
+      if (in_group_def) {
+        error = "groups can't be inside a group's {X:pattern}";
+        return NULL;
+      }
+      if (p[1] == ':') {
+        if (reversed || misprinted) {
+          error = std::string("{X:pattern} defines a group; write {~X} or {`X} "
+                              "for it reversed or misprinted elsewhere");
+          return NULL;
+        }
+        if (group_expr[g] >= 0) {
+          error = std::string("group ") + *p + " is defined twice";
+          return NULL;
+        }
+        Id def = EMPTY;
+        in_group_def = true;
+        p = ParseExpr(p + 2, &def, quoted);
+        in_group_def = false;
+        if (p == NULL || *p != '}') return NULL;
+        group_expr[g] = def;
+        ++p;
+      } else if (p[1] == '}') {
+        p += 2;
+      } else {
+        return NULL;
+      }
+      Id atom = GRef(g + (reversed ? 26 : 0) + (misprinted ? 52 : 0));
+      if (!quoted) atom = Cat(space_star, Cat(atom, space_star));
+      *out = atom;
+      return p;
     } else if (*p == '@') {
       // A word list: one whole entry (which may have spaces of its own).
       const char* q = p + 1;
       while ((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9')) ++q;
       if (q == p + 1) return NULL;
+      while (*q == ':') {  // @rhymes:word, @actor:american:male...
+        const char* arg = ++q;
+        while ((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9')) ++q;
+        if (q == arg) return NULL;
+      }
       const int list = LoadList(std::string(p + 1, q));
       if (list < 0) return NULL;
       Id atom = Dict(list, lists[list]->root(false));
@@ -1406,6 +2048,13 @@ const char* LazyExprFilter::Parse(const char* expr, bool trailing_space) {
   engine->error.clear();
   const char* p = engine->ParseExpr(expr, &pattern, false);
   this->trailing_space = trailing_space;
+  if (p != NULL && *p == '\0' && engine->nodes[pattern].has_group) {
+    if (engine->nodes[pattern].has_var) {
+      engine->error = "groups ({X}) and pattern words (=...=) can't be mixed";
+      return NULL;
+    }
+    if (!engine->CheckGroups(pattern)) return NULL;
+  }
   SetReversed(false);
   return p;
 }

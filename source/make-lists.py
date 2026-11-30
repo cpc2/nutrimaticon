@@ -20,7 +20,15 @@ import collections
 import gzip
 import json
 import os
+import re
+import importlib.util
 import sys
+
+# (Normalization and sorting are shared with make-itemdb.py.)
+_spec = importlib.util.spec_from_file_location(
+    "itemdb", os.path.join(os.path.dirname(os.path.abspath(__file__)), "make-itemdb.py"))
+itemdb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(itemdb)
 
 # Wiktionary parts of speech -> list names. "word" gets every entry.
 POS_LISTS = {
@@ -96,10 +104,27 @@ OCCUPATIONS = {
 }
 
 
+# Wiktionary's topical categories ("Birds", "Cheeses", "Dances") become
+# lists too, named like "birds"; these words mark its other categories.
+NOT_TOPICS = re.compile(
+    r"English|[Ee]ntries|[Tt]erms|[Pp]ages|[Rr]equests|translation|etymon|"
+    r"[Ee]tymolog|[Ll]anguage|Rhymes|[Qq]uotation|Wikipedia|Wiktionary|lemmas|"
+    r"Templates|IPA|audio|Hyphenation|spellings|forms\b|[Ww]ords|[Dd]erived|"
+    r"[Bb]orrowed|[Ii]nherited|suffixed|prefixed|compounds|senses|usage|[Cc]heck|"
+    r"redlinks|headword|[Pp]ronunciation|[Cc]oordinat|[Ll]ink|[Mm]ainten|[Ss]ort|"
+    r"[Ee]xamples|[Ss]yllab|homophone|pages|[Ee]ponym|[Cc]alque|[Ss]emantic|"
+    r"[Rr]eferences|[Hh]idden|[Ii]nflect|[Ss]pell")
+
+
 def wiktionary_lists(path, out):
     lists = collections.defaultdict(set)
+    topics = collections.defaultdict(set)
     opener = gzip.open if path.endswith(".gz") else open
     entries = 0
+    # The definitions, for the web page's "what is this" (lookup-wikt.tsv:
+    # "normalized word<TAB>word<TAB>part of speech<TAB>first definition").
+    lookup_path = os.path.join(out, "lookup-wikt.unsorted")
+    lookup = open(lookup_path, "w", encoding="utf-8")
     with opener(path, "rt", encoding="utf-8") as f:
         for line in f:
             entry = json.loads(line)
@@ -112,6 +137,18 @@ def wiktionary_lists(path, out):
             senses = entry.get("senses") or []
             if senses and all("misspelling" in (s.get("tags") or []) for s in senses):
                 continue
+            gloss = ""
+            for sense in senses:
+                for g in sense.get("glosses") or []:
+                    gloss = gloss or g
+                for c in sense.get("categories") or []:
+                    name = c.get("name") if isinstance(c, dict) else None
+                    if name and not NOT_TOPICS.search(name) and len(name) <= 40:
+                        topics[name].add(word)
+            norm = itemdb.normalize(word)
+            if norm:
+                clean = lambda t: " ".join(t.split())[:200]
+                lookup.write("%s\t%s\t%s\t%s\n" % (norm, clean(word), pos, clean(gloss)))
             lists["word"].add(word)
             name = POS_LISTS.get(pos)
             if name is None:
@@ -127,7 +164,19 @@ def wiktionary_lists(path, out):
                     continue
                 lists[name].add(text)
                 lists["word"].add(text)
+    lookup.close()
+    itemdb.sort_file(lookup_path, os.path.join(out, "lookup-wikt.tsv"), out)
+    os.remove(lookup_path)
     print("wiktionary: %d English entries" % entries, file=sys.stderr)
+    # Topical categories with enough words, unless the name is taken.
+    kept = 0
+    for name, words in topics.items():
+        list_name = itemdb.squash(name)
+        if len(words) < 15 or not list_name.isalnum() or list_name in lists:
+            continue
+        write(out, list_name, words)
+        kept += 1
+    print("wiktionary: %d topical categories" % kept, file=sys.stderr)
     # Function words have rare noun or adjective senses too ("no ifs, ands or
     # buts"), which would make "@adj @noun" match "and other"; leave them
     # out of the open word classes.
@@ -207,6 +256,26 @@ def wikidata_lists(path, out, common_words):
 SYMBOLS = set("+#*=/\\@^~<>|%$\n")
 
 
+def pronunciations(path, out):
+    # pron.txt for @rhymes:, @sounds: and @syl: (find-expr reads it from the
+    # list directory): "word PH ON EMES", words normalized like the index,
+    # with "_" between the words of multi-word entries.
+    count = 0
+    with open(path, encoding="utf-8") as f, \
+         open(os.path.join(out, "pron.txt.tmp"), "w", encoding="utf-8") as o:
+        for line in f:
+            line = line.split("#")[0].split()
+            if len(line) < 2:
+                continue
+            word = re.sub(r"\(\d+\)$", "", line[0]).lower().replace("'", "")
+            word = "_".join(re.findall(r"[a-z0-9]+", word))
+            if word:
+                o.write(word + " " + " ".join(line[1:]) + "\n")
+                count += 1
+    os.replace(os.path.join(out, "pron.txt.tmp"), os.path.join(out, "pron.txt"))
+    print("pron.txt: %d pronunciations" % count, file=sys.stderr)
+
+
 def write(out, name, words):
     path = os.path.join(out, name + ".txt")
     with open(path + ".tmp", "w", encoding="utf-8") as f:
@@ -221,6 +290,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--wiktionary", help="kaikki.org English JSONL(.gz)")
     parser.add_argument("--wikidata", help="output of extract-wikidata -c")
+    parser.add_argument("--cmudict", help="CMU Pronouncing Dictionary "
+                        "(cmudict.dict), for @rhymes:, @sounds: and @syl:")
     parser.add_argument("--words", help="word.txt from --wiktionary: aliases "
                         "that are just a word are left out of categories")
     parser.add_argument("outdir")
@@ -228,6 +299,8 @@ def main():
     os.makedirs(args.outdir, exist_ok=True)
     if args.wiktionary:
         wiktionary_lists(args.wiktionary, args.outdir)
+    if args.cmudict:
+        pronunciations(args.cmudict, args.outdir)
     if args.wikidata:
         common = set()
         if args.words:

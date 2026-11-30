@@ -15,6 +15,11 @@
 // names "I<TAB>Qid<TAB>sitelinks<TAB>instance-of<TAB>occupations<TAB>
 // name|name...", which is enough to build lists such as all films.
 //
+// With -i, prints items for make-itemdb.py: the "S" lines as with -c, and
+// for every item with names "I<TAB>Qid<TAB>sitelinks<TAB>description<TAB>
+// name|name...<TAB>P31:Q1,Q2;P27:Q30;P569:1952;..." with the properties in
+// kFacts (items as ids, dates as years, text in English).
+//
 // The dump has one entity per line; this is a small streaming JSON scanner
 // that only decodes the fields it needs, since the dump is ~1.5 TB of JSON.
 
@@ -228,13 +233,49 @@ bool IsWikipedia(std::string const& site) {
   return true;
 }
 
+// Properties -i prints: what an item is, who and where, when, and what it
+// belongs to, for qualifiers such as @actor:american:male.
+const char* const kFacts[] = {
+    "P31",   // instance of
+    "P106",  // occupation
+    "P27",   // country of citizenship
+    "P21",   // sex or gender
+    "P17",   // country
+    "P495",  // country of origin
+    "P131",  // located in (administrative area)
+    "P136",  // genre
+    "P1080", // from narrative universe
+    "P1441", // present in work
+    "P179",  // part of the series
+    "P361",  // part of
+    "P50",   // author
+    "P57",   // director
+    "P86",   // composer
+    "P161",  // cast member
+    "P175",  // performer
+    "P176",  // manufacturer
+    "P39",   // position held
+    "P54",   // member of sports team
+    "P463",  // member of
+    "P1303", // instrument
+    "P166",  // award received
+    "P140",  // religion
+    "P569",  // date of birth
+    "P570",  // date of death
+    "P571",  // inception
+    "P577",  // publication date
+    "P1549", // demonym
+};
+
 struct Entity {
   bool is_item = false;
   int sitelinks = 0;
   bool skip_class = false;
-  std::string id;
+  std::string id, description;
   std::vector<std::string> labels, aliases;
   std::vector<std::string> instance_of, subclass_of, occupation;  // P31, P279, P106
+  std::vector<std::pair<std::string, std::string>> facts;  // (property, value)
+  bool want_facts = false;
 };
 
 bool WantLanguage(std::string const& lang) {
@@ -249,6 +290,17 @@ void ParseEntity(Scanner* s, Entity* e) {
       e->is_item = (tmp == "item");
     } else if (key == "id") {
       s->String(&e->id);
+    } else if (key == "descriptions" && e->want_facts) {
+      s->Object([&](std::string const& lang) {
+        bool want = (lang == "en");
+        s->Object([&](std::string const& field) {
+          if (want && field == "value") {
+            s->String(&e->description);
+          } else {
+            s->SkipValue();
+          }
+        });
+      });
     } else if (key == "labels") {
       s->Object([&](std::string const& lang) {
         bool want = WantLanguage(lang);
@@ -287,7 +339,10 @@ void ParseEntity(Scanner* s, Entity* e) {
             : property == "P279" ? &e->subclass_of
             : property == "P106" ? &e->occupation
                                  : NULL;
-        if (values == NULL) {
+        bool fact = false;
+        if (e->want_facts)
+          for (const char* f : kFacts) fact = fact || property == f;
+        if (values == NULL && !fact) {
           s->SkipValue();
           return;
         }
@@ -299,14 +354,31 @@ void ParseEntity(Scanner* s, Entity* e) {
               s->Object([&](std::string const& f3) {
                 if (f3 != "value") return s->SkipValue();
                 if (!s->Peek('{')) return s->SkipValue();
+                std::string text, language;
                 s->Object([&](std::string const& f4) {
-                  if (f4 != "id") return s->SkipValue();
-                  s->String(&tmp);
-                  values->push_back(tmp);
-                  if (values != &e->instance_of) return;
-                  for (const char* q : kSkipClasses)
-                    if (tmp == q) e->skip_class = true;
+                  if (f4 == "id") {
+                    s->String(&tmp);
+                    if (fact) e->facts.push_back({property, tmp});
+                    if (values == NULL) return;
+                    values->push_back(tmp);
+                    if (values != &e->instance_of) return;
+                    for (const char* q : kSkipClasses)
+                      if (tmp == q) e->skip_class = true;
+                  } else if (f4 == "time" && fact) {  // "+1952-03-11T00:00:00Z"
+                    s->String(&tmp);
+                    size_t at = 1, end = tmp.find('-', 1);
+                    if (tmp.size() > 1 && tmp[0] == '+' && end != std::string::npos)
+                      e->facts.push_back({property, tmp.substr(at, end - at)});
+                  } else if (f4 == "text" && fact) {
+                    s->String(&text);
+                  } else if (f4 == "language" && fact) {
+                    s->String(&language);
+                  } else {
+                    s->SkipValue();
+                  }
                 });
+                if (!text.empty() && language == "en")
+                  e->facts.push_back({property, text});
               });
             });
           });
@@ -331,19 +403,22 @@ bool LooksInternal(std::string const& name) {
 
 int main(int argc, char* argv[]) {
   int min_sitelinks = 1;
-  bool classes = false;
+  bool classes = false, items = false;
   for (int i = 1; i < argc; ++i) {
     if (!strcmp(argv[i], "-s") && i + 1 < argc) {
       min_sitelinks = atoi(argv[++i]);
     } else if (!strcmp(argv[i], "-c")) {
       classes = true;
+    } else if (!strcmp(argv[i], "-i")) {
+      classes = items = true;
     } else {
       fprintf(stderr,
               "usage: bzcat latest-all.json.bz2 | %s [-s min_sitelinks] [-c]\n"
               "  prints count<TAB>name for English labels and aliases\n"
               "  -s n  only items with at least n Wikipedia articles "
               "(default 1)\n"
-              "  -c    print classes and what items are instead (see above)\n",
+              "  -c    print classes and what items are instead (see above)\n"
+              "  -i    print classes and items with more facts (see above)\n",
               argv[0]);
       return 2;
     }
@@ -363,6 +438,7 @@ int main(int argc, char* argv[]) {
     ++entities;
     Scanner scanner(begin, end);
     Entity e;
+    e.want_facts = items;
     ParseEntity(&scanner, &e);
     if (!scanner.ok()) {
       if (errors++ < 10) fprintf(stderr, "warning: bad JSON (entity %lld)\n", entities);
@@ -380,8 +456,11 @@ int main(int argc, char* argv[]) {
       };
       if (!e.subclass_of.empty())
         printf("S\t%s\t%s\n", e.id.c_str(), join(e.subclass_of, ',').c_str());
-      if (e.sitelinks < min_sitelinks ||
-          (e.instance_of.empty() && e.occupation.empty()))
+      // (With -i, classes are printed whatever their articles, as their
+      // names make qualifiers: "grass-type Pokémon" has no article.)
+      const bool is_class = items && !e.subclass_of.empty();
+      if ((e.sitelinks < min_sitelinks && !is_class) ||
+          (!items && e.instance_of.empty() && e.occupation.empty()))
         continue;
       std::vector<std::string> names;
       for (std::string const& n : e.labels)
@@ -393,9 +472,31 @@ int main(int argc, char* argv[]) {
           names.push_back(n);
       if (names.empty()) continue;
       ++kept;
-      printf("I\t%s\t%d\t%s\t%s\t%s\n", e.id.c_str(), e.sitelinks,
-             join(e.instance_of, ',').c_str(), join(e.occupation, ',').c_str(),
-             join(names, '|').c_str());
+      if (items) {
+        auto clean = [](std::string const& x) {
+          std::string out;
+          for (char c : x)
+            out += (c == '\t' || c == '\n' || c == '|' || c == ';' || c == ',' || c == ':')
+                       ? ' ' : c;
+          return out;
+        };
+        std::string facts;
+        for (size_t i = 0; i < e.facts.size(); ++i) {
+          if (i == 0 || e.facts[i].first != e.facts[i - 1].first) {
+            if (!facts.empty()) facts += ';';
+            facts += e.facts[i].first + ':';
+          } else {
+            facts += ',';
+          }
+          facts += clean(e.facts[i].second);
+        }
+        printf("I\t%s\t%d\t%s\t%s\t%s\n", e.id.c_str(), e.sitelinks,
+               clean(e.description).c_str(), join(names, '|').c_str(), facts.c_str());
+      } else {
+        printf("I\t%s\t%d\t%s\t%s\t%s\n", e.id.c_str(), e.sitelinks,
+               join(e.instance_of, ',').c_str(), join(e.occupation, ',').c_str(),
+               join(names, '|').c_str());
+      }
       if (entities % 1000000 == 0)
         fprintf(stderr, "%lld entities, %lld kept\n", entities, kept);
       continue;
