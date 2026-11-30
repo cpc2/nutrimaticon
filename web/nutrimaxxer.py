@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 try:
@@ -407,7 +408,7 @@ numbers and spaces.  More common results are returned first.</p>
 # "url" field is for bots, which fill in every field.
 SUGGEST_FORM = """<h3>Suggestions</h3>
 <form id="suggest" action="/suggest" method="post">
-<p>Suggest missing lists, new improvements or report a bug.<br>
+<p>Suggest missing lists, new features or improvements or report a bug.<br>
 <textarea name="text" rows="3" maxlength="2000" required></textarea><br>
 <input type="text" name="contact" size="30" maxlength="200"
  placeholder="your name or email (optional)">
@@ -846,69 +847,137 @@ def search_link(query, **params):
 
 
 # Suggestions are appended to a file, one JSON object per line ({"time",
-# "text", "contact"}; addresses aren't kept). A visitor can send a few per
-# ten minutes, and the file stops growing at a few megabytes.
+# "text", "contact"}; addresses aren't kept), and posted to a Discord
+# webhook if $NUTRIMAXXER_WEBHOOK has one (an environment variable, so the
+# secret is in neither the code nor the process list). Nothing sent is
+# shown on a page. A visitor can send a few per ten minutes, everyone
+# together a few dozen an hour, and the file stops growing at a few MB.
 SUGGEST_PER_VISITOR = 5
 SUGGEST_WINDOW = 600
+SUGGEST_PER_HOUR = 40
 SUGGEST_MAX_BYTES = 5 * 1024 * 1024
 _suggest_lock = threading.Lock()
 _suggest_times = {}  # visitor address -> times of their recent suggestions
+_suggest_all = []  # times of everyone's suggestions in the last hour
+
+# Control characters, and invisible or direction-changing ones (zero-width
+# spaces, right-to-left overrides) that could disguise what text says.
+HIDDEN_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u200b-\u200f"
+                          "\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]")
 
 
 def clean_text(text, limit, one_line=False):
-  text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text.replace("\r\n", "\n"))
+  text = HIDDEN_CHARS.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
   if one_line:
     text = " ".join(text.split())
   return text.strip()[:limit]
 
 
+def post_to_discord(url, text, contact):
+  """Posts a suggestion to a Discord webhook, as plain text: in a code block
+  (no links, formatting or emoji codes), with mentions (@everyone, users,
+  roles) and link previews turned off. Failures are only logged."""
+  fence = lambda t: t.replace("```", "`ˋ`")  # (can't end a code block early)
+  parts = ["**New suggestion**"]
+  if contact:
+    parts.append("from ```%s```" % fence(contact))
+  body = fence(text)
+  room = 1900 - sum(len(p) for p in parts)  # (a message is at most 2,000)
+  if len(body) > room:
+    body = body[:room] + "…"
+  parts.append("```\n%s\n```" % body)
+  data = json.dumps({
+      "content": "\n".join(parts),
+      "allowed_mentions": {"parse": []},
+      "flags": 4,  # (SUPPRESS_EMBEDS)
+  }).encode("utf-8")
+  request = urllib.request.Request(url, data=data, method="POST", headers={
+      "Content-Type": "application/json",
+      # (Discord refuses Python's default user agent.)
+      "User-Agent": "Nutrimaxxer (https://nutrimaxxer.cpc2.org, 1)"})
+  try:
+    with urllib.request.urlopen(request, timeout=15) as response:
+      response.read()
+  except Exception as e:  # (network trouble, Discord's rate limit...)
+    print("suggestion not posted to Discord: %s" % e, flush=True)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
   server_version = "Nutrimaxxer"
   config = None  # set in main()
+  # A connection that sends nothing for this long is dropped (else a slow
+  # client could hold a thread, and keep --idle-exit from ever exiting).
+  # (Long searches are fine: this is per read or write, not per request.)
+  timeout = 60
 
   def do_POST(self):
     if urllib.parse.urlsplit(self.path).path != "/suggest" or not self.config.suggestions:
       return self.send_error(404)
+    page = lambda message, status=200: self.send_text(
+        HEAD % {"title": "Suggestions - Nutrimaxxer"} + SUGGEST_DONE % {"message": message},
+        status)
+    # Only from this site's own page: another site can't make its visitors'
+    # browsers send suggestions here.
+    origin = self.headers.get("Origin")
+    if (self.headers.get("Sec-Fetch-Site") == "cross-site" or
+        (origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"))):
+      return page("Suggestions can only be sent from this site.", 403)
+    if self.headers.get("Content-Type", "").split(";")[0].strip() != \
+        "application/x-www-form-urlencoded":
+      return self.send_error(415)
     try:
       length = int(self.headers.get("Content-Length", ""))
     except ValueError:
       return self.send_error(411)
     if not 0 < length <= 16384:
       return self.send_error(413)
-    form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+    try:
+      form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"),
+                                   max_num_fields=10)
+    except (ValueError, OSError):  # (too many fields; the client stalled)
+      return self.send_error(400)
     text = clean_text(form.get("text", [""])[0], 2000)
     contact = clean_text(form.get("contact", [""])[0], 200, one_line=True)
-    page = lambda message, status=200: self.send_text(
-        HEAD % {"title": "Suggestions - Nutrimaxxer"} + SUGGEST_DONE % {"message": message},
-        status)
     if not text:
       return page("The suggestion was empty.", 400)
     if form.get("url", [""])[0]:  # (only bots fill in the hidden field)
       return page("Thanks! Your suggestion was sent.")
-    # (Behind Cloudflare every request comes from the tunnel's address.)
+    # (Behind Cloudflare every request comes from the tunnel's address, and
+    # Cloudflare sets this header, so visitors can't choose it.)
     visitor = self.headers.get("CF-Connecting-IP") or self.client_address[0]
     now = time.time()
     line = json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "text": text,
                        "contact": contact}, ensure_ascii=False) + "\n"
+    refused = None
     with _suggest_lock:
       for v in [v for v, ts in _suggest_times.items() if ts[-1] < now - SUGGEST_WINDOW]:
         del _suggest_times[v]
+      _suggest_all[:] = [t for t in _suggest_all if t >= now - 3600]
       recent = [t for t in _suggest_times.get(visitor, []) if t >= now - SUGGEST_WINDOW]
-      if len(recent) >= SUGGEST_PER_VISITOR:
-        return page("That's a lot of suggestions at once; please try again in a few minutes.",
-                    429)
       try:
         size = os.path.getsize(self.config.suggestions)
       except OSError:
         size = 0
-      if size + len(line) > SUGGEST_MAX_BYTES:
-        return page("Sorry, the suggestions box is full.", 503)
-      try:
-        with open(self.config.suggestions, "a", encoding="utf-8") as f:
-          f.write(line)
-      except OSError:
-        return page("Sorry, the suggestion couldn't be saved.", 500)
-      _suggest_times[visitor] = recent + [now]
+      if len(recent) >= SUGGEST_PER_VISITOR:
+        refused = ("That's a lot of suggestions at once; please try again in a "
+                   "few minutes.", 429)
+      elif len(_suggest_all) >= SUGGEST_PER_HOUR:
+        refused = ("The suggestions box is busy; please try again later.", 429)
+      elif size + len(line.encode("utf-8")) > SUGGEST_MAX_BYTES:
+        refused = ("Sorry, the suggestions box is full.", 503)
+      else:
+        try:
+          with open(self.config.suggestions, "a", encoding="utf-8") as f:
+            f.write(line)
+          _suggest_times[visitor] = recent + [now]
+          _suggest_all.append(now)
+        except OSError:
+          refused = ("Sorry, the suggestion couldn't be saved.", 500)
+    if refused:
+      return page(*refused)
+    if self.config.webhook:
+      threading.Thread(target=post_to_discord, args=(self.config.webhook, text, contact),
+                       daemon=True).start()
     page("Thanks! Your suggestion was sent.")
 
   def handle(self):
@@ -1102,7 +1171,9 @@ def main():
   parser.add_argument("--suggestions", metavar="FILE",
                       help="where the home page's suggestions box saves what "
                            "people send (default suggestions.jsonl next to the "
-                           "index; \"none\" for no suggestions box)")
+                           "index; \"none\" for no suggestions box); they're "
+                           "also posted to the Discord webhook in "
+                           "$NUTRIMAXXER_WEBHOOK, if set")
   parser.add_argument("--quiet", action="store_true", help="don't log requests")
   config = parser.parse_args()
   if not config.find_expr or not config.index:
@@ -1116,6 +1187,10 @@ def main():
                                       "suggestions.jsonl")
   elif config.suggestions.lower() == "none":
     config.suggestions = None
+  # A Discord webhook to post suggestions to (see post_to_discord).
+  config.webhook = os.environ.get("NUTRIMAXXER_WEBHOOK", "").strip() or None
+  if config.webhook and not config.webhook.startswith("https://"):
+    parser.error("$NUTRIMAXXER_WEBHOOK must be an https:// URL")
 
   def limit_child():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)

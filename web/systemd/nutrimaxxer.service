@@ -9,3 +9,6 @@ Requires=nutrimaxxer.socket
 [Service]
 ExecStart=/usr/bin/python3 %h/services/nutrimaxxer/web/nutrimaxxer.py --find-expr %h/services/nutrimaxxer/bin/find-expr --index %h/services/nutrimaxxer/index/wiki.index --idle-exit 600 --quiet
 Nice=10
+# Secrets, if any, kept out of this file (chmod 600):
+# NUTRIMAXXER_WEBHOOK=https://discord.com/api/webhooks/... posts suggestions.
+EnvironmentFile=-%h/services/nutrimaxxer/secrets.env
