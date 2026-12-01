@@ -236,7 +236,10 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
    [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict)
    (`cmudict.dict`) for `@rhymes:`, `@sounds:` and `@syl:`, and the public
    domain [Moby Thesaurus II](https://github.com/words/moby) (`words.txt`,
-   25 MB) for more synonyms in `@syn:` than Wiktionary's. Words are filed
+   25 MB) for more synonyms in `@syn:` than Wiktionary's, and
+   [wordfreq](https://github.com/rspeer/wordfreq)'s `large_en.msgpack.gz`
+   (1.5 MB, CC BY-SA 4.0) for `@freq` and the most used entries of word
+   lists (`@noun^2000`). Words are filed
    in Wiktionary's most specific category ("robin" in "Muscicapids"), so
    also fetch its category tree, for `@bird` to have the words of its
    subcategories (about 30 small pages from the Wiktionary API):
@@ -262,12 +265,14 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
      build/dump-index -w 2000 wiki.index > word-counts.txt
      source/make-lists.py --wiktionary kaikki.org-dictionary-English.jsonl.gz \
          --topics wiktionary-topics.tsv --cmudict cmudict.dict \
-         --word-counts word-counts.txt --moby words.txt lists-src
+         --word-counts word-counts.txt --moby words.txt \
+         --wordfreq large_en.msgpack.gz lists-src
      source/make-itemdb.py --common-words lists-src/word.txt \
          --qrank qrank.csv.gz wikidata-items.tsv itemdb-src
      mkdir -p lists
      cp lists-src/pron.dict lists-src/lookup-wikt.tsv lists-src/thesaurus.tsv \
-        lists-src/sublists.tsv itemdb-src/itemdb.bin itemdb-src/qualifiers.tsv \
+        lists-src/sublists.tsv lists-src/freq.tsv lists-src/common.order \
+        itemdb-src/itemdb.bin itemdb-src/qualifiers.tsv \
         itemdb-src/categories.tsv itemdb-src/lookup.tsv lists/
      source/combine-lists.py lists-src itemdb-src/lists > lists.tsv
      while IFS=$'\t' read -r name a b; do

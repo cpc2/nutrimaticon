@@ -647,6 +647,7 @@ class LazyExprEngine {
   // Groups: the pattern of each ({X:pattern}) as plain occurrences match
   // it (0-25), reversed (26-51), misprinted (52-77), and both (78-103).
   std::vector<Id> group_expr = std::vector<Id>(104, -1);
+  std::vector<std::pair<char, int>> group_limits;  // ({X:...}^N, by letter)
   bool in_group_def = false;
 
   static bool GroupRev(int g) { return (g / 26) % 2 == 1; }
@@ -913,7 +914,15 @@ class LazyExprEngine {
 
   // Word lists ("@name"), loaded from list_dir as patterns use them.
   std::string list_dir = ".";
-  std::vector<std::unique_ptr<WordList>> lists;
+  // (Shared, so engines for one pattern can share them: see ShareLists.)
+  std::vector<std::shared_ptr<WordList>> lists;
+
+  // Uses the lists another engine has loaded (they never change), so
+  // parsing the same pattern again doesn't load or build them again.
+  void ShareLists(LazyExprEngine const& from) {
+    lists = from.lists;
+    list_ids = from.list_ids;
+  }
   std::unordered_map<std::string, int> list_ids;
   std::string error;  // why parsing failed, if it wasn't a syntax error
 
@@ -1388,6 +1397,18 @@ class LazyExprEngine {
   int LoadList(std::string const& name) {
     auto found = list_ids.find(name);
     if (found != list_ids.end()) return found->second;
+    // "^N" on a list that isn't of things from Wikidata: its N most used
+    // entries (@common^3000, @noun^500, @noun:slang^100, @syn:happy^20).
+    const size_t caret = name.find('^');
+    if (caret != std::string::npos) {
+      const std::string base = name.substr(0, caret);
+      OpenItemDb();
+      if (!item_db || item_db->Keys("cat:" + base.substr(0, base.find(':'))).empty()) {
+        const int whole = LoadList(base);
+        if (whole < 0) return -1;
+        return MostUsed(name, base, whole, strtoul(name.c_str() + caret + 1, NULL, 10));
+      }
+    }
     const int sound = SoundList(name);
     if (sound >= 0) return sound;
     if (sound == -2) return -1;
@@ -1446,6 +1467,102 @@ class LazyExprEngine {
     std::vector<uint8_t> entry;
     InAll(both, &nodes, &entry, &entries);
     return AddList(full, std::move(entries));
+  }
+
+  // How much words are used in everyday English (freq.tsv in the list
+  // directory, from make-lists.py's wordfreq: "word<TAB>Zipf x 100"),
+  // loaded when a pattern first uses ^N on a list of words.
+  std::unordered_map<std::string, int> word_freq;
+  bool word_freq_tried = false;
+
+  bool LoadWordFreq() {
+    if (!word_freq_tried) {
+      word_freq_tried = true;
+      FILE* fp = fopen((list_dir + "/freq.tsv").c_str(), "r");
+      if (fp != NULL) {
+        char* line = NULL;
+        size_t alloc = 0;
+        ssize_t len;
+        while ((len = getline(&line, &alloc, fp)) > 0) {
+          char* tab = strchr(line, '\t');
+          if (tab == NULL) continue;
+          word_freq[std::string(line, tab)] = atoi(tab + 1);
+        }
+        free(line);
+        fclose(fp);
+      }
+    }
+    return !word_freq.empty();
+  }
+
+  // Every entry of a list, as text.
+  void Entries(WordList const& list, uint32_t node, std::string* entry,
+               std::vector<std::string>* out) {
+    static const char kChars[] = "abcdefghijklmnopqrstuvwxyz0123456789 ";
+    const uint64_t mask = list.mask(node);
+    if (WordList::terminal(mask) && !entry->empty()) out->push_back(*entry);
+    for (uint64_t rem = mask & ALL_SLOTS; rem != 0; rem &= rem - 1) {
+      const int slot = __builtin_ctzll(rem);
+      entry->push_back(kChars[slot]);
+      Entries(list, list.child(node, slot), entry, out);
+      entry->pop_back();
+    }
+  }
+
+  // The `most` entries of list `whole` (named `base`) used most: in the
+  // order of base.order in the list directory if there is one (@common's,
+  // from Wikipedia), or else by everyday use (freq.tsv; a phrase counts as
+  // its rarest word, and a bit less for each word after the first, and
+  // entries with words it doesn't know are left out).
+  int MostUsed(std::string const& name, std::string const& base, int whole, size_t most) {
+    std::vector<std::string> all;
+    std::string entry;
+    Entries(*lists[whole], lists[whole]->root(false), &entry, &all);
+    std::vector<std::vector<uint8_t>> entries;
+    std::vector<uint8_t> e;
+    FILE* fp = base.find(':') == std::string::npos
+                   ? fopen((list_dir + "/" + base + ".order").c_str(), "r") : NULL;
+    if (fp != NULL) {
+      std::sort(all.begin(), all.end());
+      char* line = NULL;
+      size_t alloc = 0;
+      ssize_t len;
+      while (entries.size() < most && (len = getline(&line, &alloc, fp)) > 0) {
+        const std::string word(line, line[len - 1] == '\n' ? len - 1 : len);
+        if (std::binary_search(all.begin(), all.end(), word) && ToEntry(word, &e))
+          entries.push_back(e);
+      }
+      free(line);
+      fclose(fp);
+      return AddList(name, std::move(entries));
+    }
+    if (!LoadWordFreq()) {
+      error = "@" + name + ": no word frequencies to tell the most used "
+              "(freq.tsv is missing)";
+      return -1;
+    }
+    std::vector<std::pair<int, std::string>> scored;
+    for (std::string const& text : all) {
+      int score = INT_MAX, words = 0;
+      size_t at = 0;
+      for (size_t space; at <= text.size(); at = space + 1) {
+        space = text.find(' ', at);
+        if (space == std::string::npos) space = text.size();
+        auto f = word_freq.find(text.substr(at, space - at));
+        if (f == word_freq.end()) {
+          score = INT_MIN;
+          break;
+        }
+        score = std::min(score, f->second);
+        ++words;
+      }
+      if (score != INT_MIN) scored.emplace_back(-(score - 100 * (words - 1)), text);
+    }
+    const size_t keep = std::min(most, scored.size());
+    std::partial_sort(scored.begin(), scored.begin() + keep, scored.end());
+    for (size_t i = 0; i < keep; ++i)
+      if (ToEntry(scored[i].second, &e)) entries.push_back(e);
+    return AddList(name, std::move(entries));
   }
 
   // The entries in all of `in`, walking them together from `nodes`.
@@ -2592,6 +2709,16 @@ class LazyExprEngine {
         if (p == NULL || *p != '}') return NULL;
         group_expr[g] = def;
         ++p;
+        if (*p == '^') {  // {X:pattern}^3: at most 3 results per capture
+          const char* digits = ++p;
+          while (*p >= '0' && *p <= '9') ++p;
+          if (p == digits || p - digits > 6 || atoi(digits) < 1) {
+            error = "^ after a group is how many results can share what it "
+                    "captures, a number: {X:_+}^3";
+            return NULL;
+          }
+          group_limits.emplace_back('A' + g, atoi(digits));
+        }
       } else if (p[1] == '}') {
         p += 2;
       } else {
@@ -2835,6 +2962,7 @@ const char* LazyExprFilter::Parse(const char* expr, bool trailing_space) {
   engine->error.clear();
   engine->list_uses.clear();
   engine->group_expr.assign(engine->group_expr.size(), -1);
+  engine->group_limits.clear();
   const char* p = engine->ParseExpr(expr, &pattern, false);
   this->trailing_space = trailing_space;
   if (p != NULL && *p == '\0' && engine->nodes[pattern].has_group) {
@@ -2926,6 +3054,99 @@ std::vector<LazyExprFilter::Parts> LazyExprFilter::Explain(
   for (size_t i = 0; i < ranked.size() && found.size() < most; ++i)
     found.push_back(ranked[i].second);
   return found;
+}
+
+std::vector<std::pair<char, int>> LazyExprFilter::GroupLimits() const {
+  return engine->group_limits;
+}
+
+std::string LazyExprFilter::Capture(const char* expr, std::string const& text,
+                                    char group) {
+  // The group's definition, "{X:pattern}", and whether it's inside quotes.
+  const std::string e(expr);
+  const std::string open = std::string("{") + group + ":";
+  const size_t def = e.find(open);
+  if (def == std::string::npos) return "";
+  size_t close = def;
+  for (int depth = 0; close < e.size(); ++close) {
+    if (e[close] == '{') ++depth;
+    if (e[close] == '}' && --depth == 0) break;
+  }
+  if (close >= e.size()) return "";
+  const std::string inner = e.substr(def + 3, close - def - 3);
+  const bool quoted = std::count(e.begin(), e.begin() + def, '"') % 2 == 1;
+
+  // Stretches the group's pattern matches by itself (checked with a filter
+  // of their own, parsed once), then whether the whole expression matches
+  // with the group pinned to one: "{X:(pattern)&text}".
+  if (capture_piece == nullptr || capture_for != e + group) {
+    // (Loads the pattern's lists into this filter's engine once, for the
+    // checks below to share.)
+    Parse(expr, true);
+    capture_piece.reset(new LazyExprFilter);
+    capture_piece->SetListDirectory(engine->list_dir);
+    capture_piece->engine->ShareLists(*engine);
+    capture_whole.reset();
+    const std::string piece = quoted ? "\"" + inner + "\"" : inner;
+    const char* p = capture_piece->Parse(piece.c_str(), false);
+    if (p == NULL || *p != '\0') capture_piece.reset();
+    capture_for = e + group;
+  }
+  if (capture_piece == nullptr) return "";
+  auto piece_matches = [&](size_t from, size_t to) {
+    State state = capture_piece->start();
+    for (size_t i = from; i < to; ++i)
+      if (!capture_piece->has_transition(state, text[i], &state)) return false;
+    return capture_piece->is_accepting(state);
+  };
+  // A group used once (the usual way to limit by it) is pinned as a plain
+  // "((pattern)&text)", checked with one filter whose work carries over
+  // from check to check. If it's used again ({X}, {~X}...), it stays a
+  // group, with a filter of its own each time: transitions are cached by
+  // term, and a group's term is the same whatever it was pinned to.
+  size_t after = close + 1;
+  if (after < e.size() && e[after] == '^')
+    for (++after; after < e.size() && e[after] >= '0' && e[after] <= '9'; ++after) {}
+  bool used_again = false;
+  for (size_t at = 0; (at = e.find('{', at)) != std::string::npos; ++at) {
+    size_t i = at + 1;
+    while (i < e.size() && (e[i] == '~' || e[i] == '`')) ++i;
+    if (i + 1 < e.size() && e[i] == group && e[i + 1] == '}') used_again = true;
+  }
+  if (!used_again && capture_whole == nullptr) {
+    capture_whole.reset(new LazyExprFilter);
+    capture_whole->SetListDirectory(engine->list_dir);
+    capture_whole->engine->ShareLists(*engine);
+  }
+  auto whole_matches = [&](std::string const& pinned) {
+    std::unique_ptr<LazyExprFilter> own;
+    LazyExprFilter* check = capture_whole.get();
+    std::string x;
+    if (used_again) {
+      x = e.substr(0, def) + open + "(" + inner + ")&" + pinned + e.substr(close);
+      own.reset(new LazyExprFilter);
+      own->SetListDirectory(engine->list_dir);
+      own->engine->ShareLists(*engine);
+      check = own.get();
+    } else {
+      x = e.substr(0, def) + "((" + inner + ")&" + pinned + ")" + e.substr(after);
+    }
+    const char* p = check->Parse(x.c_str(), true);
+    if (p == NULL || *p != '\0') return false;
+    State state = check->start();
+    for (char c : text)
+      if (!check->has_transition(state, c, &state)) return false;
+    return check->has_transition(state, ' ', &state) && check->is_accepting(state);
+  };
+  for (size_t from = 0; from < text.size(); ++from) {
+    if (text[from] == ' ') continue;
+    for (size_t to = text.size(); to > from; --to) {
+      if (text[to - 1] == ' ' || !piece_matches(from, to)) continue;
+      const std::string s = text.substr(from, to - from);
+      if (whole_matches(s)) return s;
+    }
+  }
+  return "";
 }
 
 void LazyExprFilter::SetReversed(bool reverse) {

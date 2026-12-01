@@ -393,10 +393,10 @@ def roll_up(topics, tree, glosses=None):
     return out
 
 
-def common_words(path, lists, n):
-    """@common: the n dictionary words (not names) used most, by the word
-    counts of dump-index -w ("count word" lines)."""
-    spelled = {}  # normalized -> as Wiktionary spells it ("dont" -> "don't")
+def dictionary_words(lists):
+    """Dictionary words (lowercase, one word, not names), normalized ->
+    as Wiktionary spells them ("dont" -> "don't")."""
+    spelled = {}
     for name in ("noun", "verb", "adj", "adv", "prep", "pron", "conj", "det",
                  "intj", "num"):
         for w in lists[name]:
@@ -404,14 +404,85 @@ def common_words(path, lists, n):
                 key = itemdb.normalize(w)
                 if key and " " not in key:
                     spelled.setdefault(key, w)
+    return spelled
+
+
+def common_words(path, lists, n):
+    """@common: the n dictionary words used most in Wikipedia, by the word
+    counts of dump-index -w ("count word" lines), most used first."""
+    spelled = dictionary_words(lists)
     counted = []
     with open(path, encoding="utf-8") as f:
         for line in f:
             count, _, word = line.rstrip("\n").partition(" ")
             if word in spelled:
-                counted.append((int(count), word))
-    counted.sort(reverse=True)
-    return {spelled[w] for _, w in counted[:n]}
+                counted.append((-int(count), word))
+    counted.sort()
+    return [spelled[w] for _, w in counted[:n]]
+
+
+def unpack_msgpack(data):
+    """Decodes MessagePack (the parts wordfreq's files use: arrays, maps,
+    strings, small numbers), without the msgpack package."""
+    pos = 0
+    def take(n):
+        nonlocal pos
+        pos += n
+        return data[pos - n:pos]
+    def num(n):
+        return int.from_bytes(take(n), "big")
+    def value():
+        b = take(1)[0]
+        if b <= 0x7f:
+            return b
+        if b >= 0xe0:
+            return b - 0x100
+        if 0xa0 <= b <= 0xbf:
+            return take(b & 0x1f).decode("utf-8")
+        if 0x90 <= b <= 0x9f:
+            return [value() for _ in range(b & 0x0f)]
+        if 0x80 <= b <= 0x8f:
+            return {value(): value() for _ in range(b & 0x0f)}
+        sized = {0xd9: (1, "s"), 0xda: (2, "s"), 0xdb: (4, "s"), 0xdc: (2, "a"),
+                 0xdd: (4, "a"), 0xde: (2, "m"), 0xdf: (4, "m"), 0xcc: (1, "u"),
+                 0xcd: (2, "u"), 0xce: (4, "u"), 0xcf: (8, "u")}
+        if b == 0xc0:
+            return None
+        if b in (0xc2, 0xc3):
+            return b == 0xc3
+        if b not in sized:
+            raise ValueError("unsupported MessagePack type 0x%02x" % b)
+        size, kind = sized[b]
+        n = num(size)
+        if kind == "s":
+            return take(n).decode("utf-8")
+        if kind == "a":
+            return [value() for _ in range(n)]
+        if kind == "m":
+            return {value(): value() for _ in range(n)}
+        return n
+    return value()
+
+
+def load_wordfreq(path):
+    """wordfreq's word frequencies (large_en.msgpack.gz, from
+    github.com/rspeer/wordfreq): [(normalized word, Zipf x 100)], most used
+    first. The file is a header and then lists of words, the i-th list
+    having the words whose frequency is -i centibels (10^(-i/100)), which
+    is Zipf 9 - i/100."""
+    with gzip.open(path, "rb") as f:
+        packed = unpack_msgpack(f.read())
+    header, buckets = packed[0], packed[1:]
+    if not isinstance(header, dict) or header.get("format") != "cB":
+        raise ValueError("%s isn't a wordfreq cB file" % path)
+    out, seen = [], set()
+    for i, words in enumerate(buckets):
+        for w in words:
+            key = itemdb.normalize(w)
+            if key and key not in seen:
+                seen.add(key)
+                out.append((key, 900 - i))
+    return out
 
 
 class Relations:
@@ -508,7 +579,8 @@ class Relations:
         print("thesaurus.tsv: %d relations" % count, file=sys.stderr)
 
 
-def wiktionary_lists(path, out, tree=None, counts=None, common=30000, moby=None):
+def wiktionary_lists(path, out, tree=None, counts=None, common=30000, moby=None,
+                     wordfreq=None):
     lists = collections.defaultdict(set)
     topics = collections.defaultdict(set)
     opener = gzip.open if path.endswith(".gz") else open
@@ -635,7 +707,7 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000, moby=None)
                 if kinds.get(named[p]) == "set" and named[p] != name:
                     sub[named[p]].add(name)
                 stack.extend(tree[p][1])
-    tags = sorted(set(TAG_LISTS.values()) | {"common"})
+    tags = sorted(set(TAG_LISTS.values()) | {"common", "freq"})
     for name in ("noun", "verb", "adj", "adv", "word", "phrase", "name", "intj"):
         sub[name].update(tags)
     # "name<TAB>list under it<TAB>folded": a list under another is folded
@@ -657,8 +729,25 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000, moby=None)
                       for w in lists[name]}
     for name in ("noun", "verb", "adj", "adv"):
         lists[name] = {w for w in lists[name] if w.lower() not in function_words}
+    # Lists cut down to the most used with ^N (@common^3000, @noun^500): the
+    # order of @common (common.order, by Wikipedia's word counts), and every
+    # word's frequency in everyday English from wordfreq (freq.tsv, "word
+    # <TAB>Zipf x 100", sorted), which ranks the entries of any list.
     if counts:
-        lists["common"] = common_words(counts, lists, common)
+        ordered = common_words(counts, lists, common)
+        lists["common"] = set(ordered)
+        with open(os.path.join(out, "common.order"), "w", encoding="utf-8") as f:
+            for w in ordered:
+                f.write(itemdb.normalize(w) + "\n")
+    if wordfreq:
+        # @freq: the dictionary words wordfreq has (all of them; ^N cuts).
+        ranked = load_wordfreq(wordfreq)
+        spelled = dictionary_words(lists)
+        lists["freq"] = {spelled[w] for w, _ in ranked if w in spelled}
+        with open(os.path.join(out, "freq.tsv"), "w", encoding="utf-8") as f:
+            for w, zipf in sorted(ranked):
+                f.write("%s\t%d\n" % (w, zipf))
+        print("freq.tsv: %d words" % len(ranked), file=sys.stderr)
     for name, words in lists.items():
         write(out, name, words)
     for name, words in FIXED.items():
@@ -780,6 +869,8 @@ def main():
     parser.add_argument("--common", type=int, default=30000,
                         help="how many words @common has (default 30000)")
     parser.add_argument("--wikidata", help="output of extract-wikidata -c")
+    parser.add_argument("--wordfreq", help="wordfreq's large_en.msgpack.gz: "
+                        "@freq, and how much words are used, for ^N")
     parser.add_argument("--moby", help="the Moby Thesaurus II (words.txt or "
                         "mthesaur.txt): more synonyms for @syn:")
     parser.add_argument("--cmudict", help="CMU Pronouncing Dictionary "
@@ -792,7 +883,7 @@ def main():
     if args.wiktionary:
         tree = load_topic_tree(args.topics) if args.topics else None
         wiktionary_lists(args.wiktionary, args.outdir, tree, args.word_counts, args.common,
-                         args.moby)
+                         args.moby, args.wordfreq)
     if args.cmudict:
         pronunciations(args.cmudict, args.outdir)
     if args.wikidata:

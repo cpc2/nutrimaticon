@@ -698,6 +698,68 @@ int main(int argc, char *argv[]) {
   TestParseFails("@foo:bar");
   remove("pron.dict");
 
+  // The most used entries (^N): by everyday frequency (freq.tsv), or in
+  // the list's own order (NAME.order).
+  {
+    FILE* fp = fopen("freq.tsv", "w");
+    fputs("blue\t600\nnavy\t300\nred\t500\ngreen\t400\n", fp);
+    fclose(fp);
+    fp = fopen("thing.order", "w");
+    fputs("sky\ncar\n", fp);
+    fclose(fp);
+  }
+  TestIndex(
+      "@color^2 ",
+      "red ",
+      "green ");
+  TestIndex(  // "navy blue" counts as navy, less a bit for the second word
+      "\"@color^3\"&\"_+ _+\" ",
+      NULL,
+      "navy blue ");
+  TestIndex(
+      "\"@color^4\"&\"_+ _+\" ",
+      "navy blue ",
+      "red ");
+  TestIndex(
+      "@thing^1 ",
+      "sky ",
+      "car ");
+  remove("freq.tsv");
+  remove("thing.order");
+
+  // Limits on results per capture of a group ({X:...}^N), and what a
+  // group captures.
+  {
+    LazyExprFilter filter;
+    const char* p = filter.Parse("\"{F:_+}^3 _+\"", true);
+    std::vector<std::pair<char, int>> limits = filter.GroupLimits();
+    if (p == NULL || *p != '\0' || limits.size() != 1 || limits[0].first != 'F' ||
+        limits[0].second != 3) {
+      fprintf(stderr, "FAIL: {F:_+}^3 limit not parsed\n");
+      exit(1);
+    }
+    LazyExprFilter capturer;
+    capturer.SetListDirectory(".");
+    struct { const char* expr; const char* text; char group; const char* want; } cases[] = {
+        {"\"{F:_+}^3 _+\"", "anna lopez", 'F', "anna"},
+        {"\"_+ {L:_+}\"", "anna lopez", 'L', "lopez"},
+        {"\"_+ {A:@color}^2(man|son)\"", "gary redman", 'A', "red"},
+        {"{A:_+} {B:_+}", "x y", 'C', ""},
+        {"\"{X:_+}^2 {X}\"", "bye bye", 'X', "bye"},  // (used again)
+        {"\"{X:_+} {~X}\"", "ab ba", 'X', "ab"},
+    };
+    for (auto const& c : cases) {
+      const std::string got = capturer.Capture(c.expr, c.text, c.group);
+      if (got != c.want) {
+        fprintf(stderr, "FAIL: %s captures \"%s\" in \"%s\", want \"%s\"\n",
+                c.expr, got.c_str(), c.text, c.want);
+        exit(1);
+      }
+    }
+  }
+  TestParseFails("{X:_+}^0 {X}");
+  TestParseFails("{X:_+}^ {X}");
+
   // A list qualified by another: the entries in both.
   WriteList("blue", {"navy blue", "sky", "teal"});
   TestIndex(

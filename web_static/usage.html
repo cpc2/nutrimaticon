@@ -396,7 +396,25 @@ finds "term", and <tt>@in:swindontown&amp;"__ ___"</tt> finds "on tow"
 <tt><a href="/?q=%22%40film%5E100%22">@film^100</a></tt> is the 100 best
 known films, <tt>@actor:american^50</tt> the 50 best known American actors
 (going by how many Wikipedias have an article about each, and how much those
-are read).</p>
+are read). On lists of words it keeps the <b>most used</b>, going by
+<a href="https://github.com/rspeer/wordfreq">wordfreq</a>'s count of how much
+each word is used in everyday English (films' subtitles, books, news, the web;
+CC BY-SA 4.0): <tt>@noun^2000</tt> is the 2,000 most used nouns,
+<tt>@noun:slang^100</tt>, <tt>@syn:happy^10</tt> (a phrase counts as its
+rarest word). <tt>@freq</tt> is every dictionary word wordfreq knows, so
+<tt>@freq^5000</tt> is simply the 5,000 most used words, and
+<tt>@common</tt>, the 30,000 used most in Wikipedia, keeps that order:
+<tt>@common^3000</tt>. For example, surnames made of two everyday words
+(Kidman, Eastwood):
+<tt><a href="/?q=%22_%2B%20(3-%3A%40freq%5E5000)(3-%3A%40freq%5E5000)%22%26!%22_%2B%20%40freq%5E20000%22%26%40actor">"_+ (3-:@freq^5000)(3-:@freq^5000)"&amp;!"_+ @freq^20000"&amp;@actor</a></tt>.</p>
+
+<p>To keep one thing from filling the results, a group can say how many
+results may share what it captures: <tt>{X:</tt><i>pattern</i><tt>}^3</tt>.
+<tt><a href="/?q=%22%7BF%3A_%2B%7D%5E2%20_%2B%22%26%40composer">"{F:_+}^2 _+"&amp;@composer</a></tt>
+has at most two composers of each first name. The results page's
+<b>limit repeats</b> does it by the first, last or any word without changing
+the pattern. (What a group captured is the first stretch of the result its
+pattern matches that the whole pattern then matches with.)</p>
 
 <p><tt>@@</tt><i>name</i> in an anagram is the <b>letters of an entry</b>,
 which go anywhere among the anagram's other parts, where

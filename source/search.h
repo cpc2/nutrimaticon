@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -174,5 +175,7 @@ class SearchDriver {
 
 // Prints results as "score text" lines, with "# count" progress lines every
 // 100000 nodes. With reversed, the search ran on a reversed index, so each
-// result is reversed back before printing.
-void PrintAll(SearchDriver*, bool reversed = false);
+// result is reversed back before printing. With keep, only the results it
+// says yes to (it sees each in order, as it will be printed).
+void PrintAll(SearchDriver*, bool reversed = false,
+              std::function<bool(std::string const&)> const& keep = nullptr);

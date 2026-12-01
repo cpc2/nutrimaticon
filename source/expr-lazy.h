@@ -50,6 +50,16 @@ class LazyExprFilter: public SearchFilter {
   std::vector<Parts> Explain(const char* expr, std::string const& text,
                              size_t most);
 
+  // The limits on groups the last Parse found ({X:pattern}^3: at most 3
+  // results with each text the group captures), by group letter.
+  std::vector<std::pair<char, int>> GroupLimits() const;
+
+  // What group `group` ('A'-'Z') captures in a match of the expression:
+  // the first stretch of the text (earliest, then longest) that the group's
+  // pattern matches and that the whole expression then matches with; or ""
+  // if none. (Parses the expression many times: use a filter of its own.)
+  std::string Capture(const char* expr, std::string const& text, char group);
+
   // Switches to matching reversed text (for searching a reversed index).
   void SetReversed(bool reverse);
 
@@ -77,4 +87,6 @@ class LazyExprFilter: public SearchFilter {
   State start_state;
   State pattern;  // parsed expression, without the trailing space
   bool trailing_space = false;
+  std::unique_ptr<LazyExprFilter> capture_piece, capture_whole;  // (for Capture)
+  std::string capture_for;
 };

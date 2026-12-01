@@ -463,10 +463,24 @@ FORM = """<form action="/" method="get">
 <input type="search" name="q" value="%(query)s" size="45"
  autocomplete="off" autocorrect="off" autocapitalize="off"
  spellcheck="false"%(autofocus)s>
-<input type="submit" value="Go">
+<input type="submit" value="Go">%(extra)s
 <div id="tags" hidden></div>
 </form>
 """
+
+# On the results page: at most N results with the same first, last or any
+# word (find-expr -l). Groups can say it in the pattern: {X:_+}^3.
+LIMIT_FORM = """<details%(open)s><summary>limit repeats</summary>
+<form action="/" method="get"><input type="hidden" name="q" value="%(query)s">
+at most <input type="number" name="lim" min="1" max="999" value="%(lim)s"
+ style="width: 4em"> results per <select name="by">
+<option value="first"%(first)s>first word</option>
+<option value="last"%(last)s>last word</option>
+<option value="word"%(word)s>any word</option></select>
+<input type="submit" value="Apply">%(off)s</form>
+<small>(or in the pattern, per group: <em>{X:_+}^3</em>)</small></details>
+"""
+LIMIT_BY = ("first", "last", "word")
 
 HOME_INTRO = """<p><em>Not like tea at all.</em></p>
 %(form)s
@@ -512,7 +526,7 @@ RESULTS_TOP = """<body class="results">
 <div id="top">
 %(form)s
 <details><summary>syntax</summary>%(syntax)s</details>
-<p><a href="#" id="layout">show in columns</a></p>
+%(limit)s<p><a href="#" id="layout">show in columns</a></p>
 <p id="status">searching&hellip;</p>
 </div>
 <div id="results">
@@ -552,7 +566,10 @@ SYNTAX = [
    "another list (<a href=usage.html#syntax_lists>details</a>)"),
   ("@syn:happy, @opp:big, @kindof:dog", "synonyms, opposites, kinds of a thing"),
   ("@in:swindontown", "hidden words: any run of the text's letters (\"on tow\")"),
-  ("@film^100, <@@film>", "the 100 best known; an anagram of an entry's letters"),
+  ("@film^100, @freq^5000, <@@film>", "the 100 best known (things) or 5,000 most "
+   "used (words); an anagram of an entry's letters"),
+  ("{X:_+}^3", "at most 3 results per text the group captures (also "
+   "\"limit repeats\" on the results page)"),
   ("_ (underscore)", "alphanumeric, not space: [a-z0-9]"),
   ("# (number sign)", "digit: [0-9]"),
   ("- (hyphen)", "optional space: ( ?)"),
@@ -577,7 +594,9 @@ LIST_INFO = [
     ("det", "determiners"), ("intj", "interjections"), ("num", "numbers"),
   ]),
   ("Kinds of words (from Wiktionary)", [
-    ("common", "the 30,000 most used words"), ("abbreviation", "abbreviations"),
+    ("freq", "words by how much they're used in everyday English (wordfreq; "
+     "@freq^5000 is the 5,000 most used)"),
+    ("common", "the 30,000 words used most in Wikipedia"), ("abbreviation", "abbreviations"),
     ("initialism", "initialisms"), ("acronym", "acronyms"), ("slang", "slang"),
     ("informal", "informal"), ("archaic", "archaic"), ("obsolete", "obsolete"),
     ("british", "British English"), ("american", "American English"),
@@ -944,7 +963,8 @@ def lists_section():
 
 def home_page():
   out = [HEAD % {"title": "Nutrimaxxer"}, "<body>\n"]
-  out.append(HOME_INTRO % {"form": FORM % {"query": "", "autofocus": " autofocus"}})
+  out.append(HOME_INTRO % {"form": FORM % {"query": "", "autofocus": " autofocus",
+                                          "extra": ""}})
   if Handler.config.suggestions:
     out.append(SUGGEST_FORM)
   out.append("<h3>Syntax</h3>\n" + syntax_list())
@@ -1150,8 +1170,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
       num = min(max(1, int(params.get("num", [PER_PAGE])[0])), 5000)
       comp = min(max(1, int(params.get("comp", [MAX_COMPUTATION])[0])),
                  MAX_COMPUTATION * 64)
+      lim = min(max(0, int(params.get("lim", [0])[0] or 0)), 999)
     except ValueError:
       return self.send_error(400, "Bad number")
+    by = params.get("by", ["first"])[0]
+    if by not in LIMIT_BY:
+      by = "first"
+    # (Kept in every link: "more", "try harder".)
+    self.limit = {"lim": lim, "by": by} if lim else {}
     part = "part" in params
     self.send_response(200)
     self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1169,16 +1195,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
     self.wfile.flush()
 
   def search(self, query, start, num, comp, part):
+    lim, by = self.limit.get("lim", 0), self.limit.get("by", "first")
     if not part:
       title = "%s - Nutrimaxxer" % html.escape(query)
-      form = FORM % {"query": html.escape(query, quote=True), "autofocus": ""}
+      q = html.escape(query, quote=True)
+      extra = "".join('\n<input type="hidden" name="%s" value="%s">' % (k, v)
+                      for k, v in self.limit.items())
+      form = FORM % {"query": q, "autofocus": "", "extra": extra}
+      limit = LIMIT_FORM % dict(
+          {b: " selected" if b == by else "" for b in LIMIT_BY},
+          open=" open" if lim else "", query=q, lim=lim or 3,
+          off=' <a href="%s">no limit</a>' % html.escape(search_link(query)) if lim else "")
       self.write(HEAD % {"title": title} +
-                 RESULTS_TOP % {"form": form, "syntax": syntax_list()})
+                 RESULTS_TOP % {"form": form, "syntax": syntax_list(), "limit": limit})
 
     began = time.monotonic()
+    args = [self.config.find_expr] + (["-l", "%s:%d" % (by, lim)] if lim else [])
     with self.server.searches:  # a few at a time; each can use a lot of memory
       proc = subprocess.Popen(
-          [self.config.find_expr, self.config.index, query],
+          args + [self.config.index, query],
           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
           env=dict(os.environ, NUTRIMATIC_MAX_NODES=str(comp)),
           preexec_fn=self.config.limit_child)
@@ -1219,12 +1254,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
           harder = "even harder" if comp > MAX_COMPUTATION else "harder"
           return ("%s &middot; {time} &middot; computation limit reached "
                   "&middot; <a href=\"%s\">try %s &raquo;</a>"
-                  % (count(rn), html.escape(search_link(query, comp=comp * 2)), harder))
+                  % (count(rn), html.escape(search_link(query, comp=comp * 2, **self.limit)),
+                     harder))
         if not part:  # (scripts don't run in a "more" batch)
           self.write(PROGRESS % (100 * int(text) // comp))
         continue
       if rn >= start + num:
-        link = search_link(query, start=start + num, num=num, comp=comp)
+        link = search_link(query, start=start + num, num=num, comp=comp, **self.limit)
         return ("%s &middot; {time} &middot; "
                 "<a class=\"more\" href=\"%s\">more &raquo;</a>"
                 % (count(rn), html.escape(link)))

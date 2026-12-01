@@ -8,12 +8,15 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <map>
 #include <new>
 #include <string>
+#include <utility>
+#include <vector>
 
 static void Usage(const char* argv0) {
   fprintf(stderr,
-          "usage: %s [-r reversed.index] [-f | -b] input.index expression\n"
+          "usage: %s [-r reversed.index] [-f | -b] [-l what:N] input.index expression\n"
           "       %s -x text input.index expression\n"
           "  -r file  reversed index (from make-index -r), used when the\n"
           "           pattern is much more constrained at its end; by default\n"
@@ -22,7 +25,11 @@ static void Usage(const char* argv0) {
           "  -b       always search backward (needs a reversed index)\n"
           "  -x text  don't search: print which entries of the expression's\n"
           "           @lists this match of it is made of (list=entry, with\n"
-          "           tabs between, a line for each way), if it says\n",
+          "           tabs between, a line for each way), if it says\n"
+          "  -l first:N, -l last:N, -l word:N\n"
+          "           at most N results with the same first word, last word,\n"
+          "           or any word in common (a group can say it too:\n"
+          "           {X:_+}^3 is at most 3 results per text X captures)\n",
           argv0, argv0);
   exit(2);
 }
@@ -31,6 +38,7 @@ int main(int argc, char *argv[]) {
   std::string reversed_path;
   const char* explain = NULL;
   bool explicit_reversed = false, force_forward = false, force_backward = false;
+  std::vector<std::pair<std::string, int>> word_limits;  // (-l first:3...)
   int arg = 1;
   for (; arg < argc && argv[arg][0] == '-' && argv[arg][1] != '\0'; ++arg) {
     if (!strcmp(argv[arg], "-r") && arg + 1 < argc) {
@@ -42,6 +50,13 @@ int main(int argc, char *argv[]) {
       force_backward = true;
     } else if (!strcmp(argv[arg], "-x") && arg + 1 < argc) {
       explain = argv[++arg];
+    } else if (!strcmp(argv[arg], "-l") && arg + 1 < argc) {
+      const std::string limit = argv[++arg];
+      const size_t colon = limit.find(':');
+      const std::string what = limit.substr(0, colon);
+      const int n = colon == std::string::npos ? 0 : atoi(limit.c_str() + colon + 1);
+      if ((what != "first" && what != "last" && what != "word") || n < 1) Usage(argv[0]);
+      word_limits.emplace_back(what, n);
     } else {
       Usage(argv[0]);
     }
@@ -53,15 +68,16 @@ int main(int argc, char *argv[]) {
   // Word lists ("@name") are in $NUTRIMATIC_LISTS, or else in "lists" next
   // to the index.
   LazyExprFilter filter;
+  std::string filter_dir;
   const char* lists = getenv("NUTRIMATIC_LISTS");
   if (lists != NULL && *lists != '\0') {
-    filter.SetListDirectory(lists);
+    filter_dir = lists;
   } else {
     std::string dir(index_path);
     size_t slash = dir.rfind('/');
-    dir = (slash == std::string::npos) ? "lists" : dir.substr(0, slash) + "/lists";
-    filter.SetListDirectory(dir);
+    filter_dir = (slash == std::string::npos) ? "lists" : dir.substr(0, slash) + "/lists";
   }
+  filter.SetListDirectory(filter_dir);
 
   if (explain != NULL) {
     std::string text = NormalizeText(explain, strlen(explain));
@@ -160,8 +176,41 @@ int main(int argc, char *argv[]) {
     if (letters >= lookahead_min && letters < 1000)
       driver.set_lookahead(letter_cost, letters);
   }
+  // Limits on results that share a word or a group's capture: a result
+  // counts against each of its keys ("first:anna", "group A:kid"), and is
+  // left out once one of them has had its share.
+  const std::vector<std::pair<char, int>> group_limits = filter.GroupLimits();
+  LazyExprFilter capturer;  // (Capture parses the pattern again and again)
+  if (!group_limits.empty()) capturer.SetListDirectory(filter_dir);
+  std::map<std::string, int> seen;
+  auto keep = [&](std::string const& text) {
+    std::vector<std::pair<std::string, int>> keys;
+    for (auto const& limit : word_limits) {
+      std::vector<std::string> words;
+      for (size_t at = 0, space; at < text.size(); at = space + 1) {
+        space = text.find(' ', at);
+        if (space == std::string::npos) space = text.size();
+        if (space > at) words.push_back(text.substr(at, space - at));
+      }
+      if (words.empty()) continue;
+      if (limit.first == "first") keys.emplace_back("first:" + words.front(), limit.second);
+      if (limit.first == "last") keys.emplace_back("last:" + words.back(), limit.second);
+      if (limit.first == "word")
+        for (std::string const& w : words) keys.emplace_back("word:" + w, limit.second);
+    }
+    for (auto const& limit : group_limits) {
+      const std::string got = capturer.Capture(expr, text, limit.first);
+      if (!got.empty())
+        keys.emplace_back(std::string("group ") + limit.first + ":" + got, limit.second);
+    }
+    for (auto const& k : keys)
+      if (seen[k.first] >= k.second) return false;
+    for (auto const& k : keys) ++seen[k.first];
+    return true;
+  };
+  const bool limited = !word_limits.empty() || !group_limits.empty();
   try {
-    PrintAll(&driver, backward);
+    PrintAll(&driver, backward, limited ? std::function<bool(std::string const&)>(keep) : nullptr);
   } catch (std::bad_alloc const&) {  // (under a memory limit, as on the web)
     fflush(stdout);
     fprintf(stderr, "error: this search ran out of memory; "

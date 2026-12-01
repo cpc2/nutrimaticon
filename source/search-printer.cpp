@@ -8,7 +8,8 @@
 #include <algorithm>
 #include <string>
 
-void PrintAll(SearchDriver* d, bool reversed) {
+void PrintAll(SearchDriver* d, bool reversed,
+              std::function<bool(std::string const&)> const& keep) {
   // Optional limit on nodes searched (the web interface instead watches the
   // "# count" progress lines and stops reading).
   const char* max_env = getenv("NUTRIMATIC_MAX_NODES");
@@ -34,12 +35,15 @@ void PrintAll(SearchDriver* d, bool reversed) {
       if (d->text == NULL) break;
       int len = strlen(d->text);
       while (len > 0 && d->text[len - 1] == ' ') --len;
-      if (reversed) {
-        text.assign(d->text, len);
-        std::reverse(text.begin(), text.end());
+      text.assign(d->text, len);
+      if (reversed) std::reverse(text.begin(), text.end());
+      if (!keep) {
         printf("%.8g %s\n", d->score, text.c_str());
-      } else {
-        printf("%.8g %.*s\n", d->score, len, d->text);
+      } else if (keep(text)) {
+        // (Each at once: deciding takes long enough that a reader would
+        // otherwise wait for the next "# count" line.)
+        printf("%.8g %s\n", d->score, text.c_str());
+        fflush(stdout);
       }
     }
   }
