@@ -5,11 +5,16 @@
 #include "item-db.h"
 
 #include <assert.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <iterator>
@@ -350,9 +355,11 @@ class LetterTree {
 // has to look through much of the tree for each new set of letters, and
 // with so many entries most short phrases are anagrams of one anyway.
 // Lists of things from Wikidata are cut down to the best known instead
-// (see ItemList), this many unless the pattern says (@@film^5000).
+// (see ItemList), this many unless the pattern says (@@film^5000), if they
+// have more than kWholeLooseEntries.
 const size_t kMaxLooseEntries = 20000;
 const int kLooseItems = 500;
+const size_t kWholeLooseEntries = 5000;
 
 // Liveness checks give up (and assume a state can match) after exploring
 // this many states, so pathological queries degrade to weaker pruning
@@ -368,6 +375,10 @@ const size_t LIVE_TOTAL_NODES = 2000000;
 
 class LazyExprEngine {
  public:
+  ~LazyExprEngine() {
+    if (thesaurus != nullptr) munmap((void*) thesaurus, thesaurus_size);
+  }
+
   LazyExprEngine() {
     Node n = {};
     n.kind = K_EMPTY;
@@ -1009,11 +1020,175 @@ class LazyExprEngine {
           add(p.first);
       }
     }
+    return AddList(name, std::move(entries));
+  }
+
+  // A list built from entries (strings of letters, digits and spaces;
+  // others are left out), known as `name`.
+  int AddList(std::string const& name, std::vector<std::vector<uint8_t>> entries) {
     std::unique_ptr<WordList> list(new WordList);
     list->Build(std::move(entries));
     lists.push_back(std::move(list));
     list_ids[name] = lists.size() - 1;
     return lists.size() - 1;
+  }
+
+  static bool ToEntry(std::string const& text, std::vector<uint8_t>* entry) {
+    entry->clear();
+    for (char c : text) {
+      if (WordList::Slot(c) < 0) return false;
+      entry->push_back(WordList::Slot(c));
+    }
+    return !entry->empty();
+  }
+
+  // The thesaurus (thesaurus.tsv in the list directory, from make-lists.py:
+  // sorted "relation:key<TAB>entry" lines, the key being the word without
+  // spaces), mapped when a pattern first uses @syn:, @opp: or @kindof:.
+  const char* thesaurus = nullptr;
+  size_t thesaurus_size = 0;
+  bool thesaurus_tried = false;
+
+  bool OpenThesaurus() {
+    if (!thesaurus_tried) {
+      thesaurus_tried = true;
+      const int fd = open((list_dir + "/thesaurus.tsv").c_str(), O_RDONLY);
+      struct stat st;
+      if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0) {
+        void* m = mmap(NULL, st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+        if (m != MAP_FAILED) {
+          thesaurus = (const char*) m;
+          thesaurus_size = st.st_size;
+        }
+      }
+      if (fd >= 0) close(fd);
+    }
+    return thesaurus != nullptr;
+  }
+
+  // The entries for a key ("syn:happy"), by binary search.
+  void ThesaurusEntries(std::string const& key, std::vector<std::string>* out) {
+    const std::string target = key + "\t";
+    const char* data = thesaurus;
+    const size_t size = thesaurus_size;
+    auto start_of = [&](size_t at) {
+      while (at > 0 && data[at - 1] != '\n') --at;
+      return at;
+    };
+    auto end_of = [&](size_t at) {
+      const void* nl = memchr(data + at, '\n', size - at);
+      return nl ? size_t((const char*) nl - data) : size;
+    };
+    auto before = [&](size_t at) {  // the line at `at` sorts before target
+      const size_t len = end_of(at) - at, n = std::min(len, target.size());
+      const int c = memcmp(data + at, target.data(), n);
+      return c < 0 || (c == 0 && len < target.size());
+    };
+    size_t lo = 0, hi = size;  // (lo is always the start of a line)
+    while (lo < hi) {
+      const size_t at = start_of(lo + (hi - lo) / 2);
+      if (before(at)) {
+        lo = std::min(end_of(at) + 1, size);
+      } else {
+        hi = at;
+      }
+    }
+    while (lo < size && size - lo > target.size() &&
+           !memcmp(data + lo, target.data(), target.size())) {
+      const size_t end = end_of(lo);
+      out->emplace_back(data + lo + target.size(), end - lo - target.size());
+      lo = end + 1;
+    }
+  }
+
+  // @syn:word (synonyms), @opp:word (opposites, antonyms; not "ant:", as
+  // @ant is the ants) and @kindof:word (its kinds, and theirs, a few levels
+  // down), or -1 if `name` isn't one of these (-2 with error if it is but
+  // can't be made).
+  int ThesaurusList(std::string const& name) {
+    const size_t colon = name.find(':');
+    if (colon == std::string::npos) return -1;
+    const std::string kind = name.substr(0, colon), arg = name.substr(colon + 1);
+    if (kind != "syn" && kind != "opp" && kind != "kindof") return -1;
+    if (arg.find_first_of(":^") != std::string::npos) {
+      error = "@" + kind + ": takes one word (without spaces), as in @" + kind + ":happy";
+      return -2;
+    }
+    if (!OpenThesaurus()) {
+      error = "no thesaurus for @" + kind + ": (thesaurus.tsv is missing)";
+      return -2;
+    }
+    static const size_t kMaxKinds = 20000;
+    std::vector<std::string> found;
+    ThesaurusEntries(kind + ":" + arg, &found);
+    if (kind == "kindof") {  // (kinds of kinds: a poodle is a kind of dog)
+      std::unordered_map<std::string, bool> seen = {{arg, true}};
+      size_t from = 0;
+      for (int level = 1; level < 3 && found.size() < kMaxKinds; ++level) {
+        const size_t to = found.size();
+        for (size_t i = from; i < to && found.size() < kMaxKinds; ++i) {
+          std::string key = found[i];
+          key.erase(std::remove(key.begin(), key.end(), ' '), key.end());
+          if (seen.emplace(key, true).second) ThesaurusEntries("kindof:" + key, &found);
+        }
+        from = to;
+      }
+    }
+    if (found.empty()) {
+      error = std::string(kind == "syn"   ? "no synonyms"
+                          : kind == "opp" ? "no antonyms"
+                                          : "no kinds") +
+              " of \"" + arg + "\" known (try another form of the word)";
+      return -2;
+    }
+    std::vector<std::vector<uint8_t>> entries;
+    std::vector<uint8_t> entry;
+    for (std::string const& f : found)
+      if (ToEntry(f, &entry)) entries.push_back(entry);
+    return AddList(name, std::move(entries));
+  }
+
+  // @in:text, for hidden words: every run of two or more of the text's
+  // letters ("term" in "somesemestermaybe"), also with a space or two in it
+  // ("on tow" in "swindontown"), or -1 if `name` isn't one (-2 with error
+  // if it is but can't be made).
+  static const size_t kMaxHiddenText = 60;
+  int HiddenList(std::string const& name) {
+    if (name.compare(0, 3, "in:") != 0) return -1;
+    const std::string text = name.substr(3);
+    if (text.find_first_of(":^") != std::string::npos || text.empty()) {
+      error = "@in: takes the text, without spaces, as in @in:swindontown";
+      return -2;
+    }
+    if (text.size() > kMaxHiddenText) {
+      error = "@in: takes up to " + std::to_string(kMaxHiddenText) + " letters";
+      return -2;
+    }
+    std::vector<std::vector<uint8_t>> entries;
+    std::vector<uint8_t> run;
+    const uint8_t space = WordList::Slot(' ');
+    for (size_t from = 0; from < text.size(); ++from) {
+      for (size_t len = 2; from + len <= text.size(); ++len) {
+        if (!ToEntry(text.substr(from, len), &run)) continue;
+        entries.push_back(run);
+        // (With spaces: after each letter but the last, and after two.)
+        for (size_t i = 1; i < len; ++i) {
+          std::vector<uint8_t> one(run.begin(), run.begin() + i);
+          one.push_back(space);
+          one.insert(one.end(), run.begin() + i, run.end());
+          entries.push_back(one);
+          for (size_t j = i + 1; j < len && len <= 20; ++j) {
+            std::vector<uint8_t> two(run.begin(), run.begin() + i);
+            two.push_back(space);
+            two.insert(two.end(), run.begin() + i, run.begin() + j);
+            two.push_back(space);
+            two.insert(two.end(), run.begin() + j, run.end());
+            entries.push_back(two);
+          }
+        }
+      }
+    }
+    return AddList(name, std::move(entries));
   }
 
   // Qualified lists (@actor:american:male): the names of the items in the
@@ -1216,7 +1391,83 @@ class LazyExprEngine {
     const int sound = SoundList(name);
     if (sound >= 0) return sound;
     if (sound == -2) return -1;
-    if (name.find_first_of(":^") != std::string::npos) return ItemList(name);
+    const int words = ThesaurusList(name);
+    if (words >= 0) return words;
+    if (words == -2) return -1;
+    const int hidden = HiddenList(name);
+    if (hidden >= 0) return hidden;
+    if (hidden == -2) return -1;
+    if (name.find_first_of(":^") != std::string::npos) return QualifiedList(name);
+    return FileList(name);
+  }
+
+  // @name:q1:q2... (and ^N): the entries of @name that each qualifier
+  // allows. A qualifier is a word for a fact about things (with the item
+  // database, for categories of things: @actor:american), or else the name
+  // of another list, whose entries the list's are cut down to (@noun:slang,
+  // @bird:birdofprey).
+  int QualifiedList(std::string const& full) {
+    const size_t caret = full.find('^');
+    const std::string name = full.substr(0, caret);
+    const std::string cut = caret == std::string::npos ? "" : full.substr(caret);
+    std::vector<std::string> words;
+    size_t at = 0;
+    for (size_t colon; (colon = name.find(':', at)) != std::string::npos; at = colon + 1)
+      words.push_back(name.substr(at, colon - at));
+    words.push_back(name.substr(at));
+    OpenItemDb();
+    const bool is_category = item_db && !item_db->Keys("cat:" + words[0]).empty();
+    std::string with_facts = words[0];  // (and the qualifiers that are facts)
+    std::vector<int> cut_to;
+    for (size_t i = 1; i < words.size(); ++i) {
+      if (is_category && !item_db->Keys(words[i]).empty()) {
+        with_facts += ":" + words[i];
+        continue;
+      }
+      const int list = FileList(words[i]);
+      if (list < 0) {
+        error = "unknown qualifier \"" + words[i] + "\" in @" + name;
+        return -1;
+      }
+      cut_to.push_back(list);
+    }
+    if (cut_to.empty()) return ItemList(full);
+    const int start = with_facts + cut != words[0] ? LoadList(with_facts + cut)
+                                                   : FileList(words[0]);
+    if (start < 0) return -1;
+    cut_to.insert(cut_to.begin(), start);
+    std::vector<WordList const*> both;
+    std::vector<uint32_t> nodes;
+    for (int l : cut_to) {
+      both.push_back(lists[l].get());
+      nodes.push_back(lists[l]->root(false));
+    }
+    std::vector<std::vector<uint8_t>> entries;
+    std::vector<uint8_t> entry;
+    InAll(both, &nodes, &entry, &entries);
+    return AddList(full, std::move(entries));
+  }
+
+  // The entries in all of `in`, walking them together from `nodes`.
+  static void InAll(std::vector<WordList const*> const& in, std::vector<uint32_t>* nodes,
+                    std::vector<uint8_t>* entry, std::vector<std::vector<uint8_t>>* out) {
+    uint64_t mask = ~uint64_t(0);
+    for (size_t i = 0; i < in.size(); ++i) mask &= in[i]->mask((*nodes)[i]);
+    if (WordList::terminal(mask) && !entry->empty()) out->push_back(*entry);
+    for (uint64_t rem = mask & ALL_SLOTS; rem != 0; rem &= rem - 1) {
+      const int slot = __builtin_ctzll(rem);
+      std::vector<uint32_t> next(in.size());
+      for (size_t i = 0; i < in.size(); ++i) next[i] = in[i]->child((*nodes)[i], slot);
+      entry->push_back(slot);
+      InAll(in, &next, entry, out);
+      entry->pop_back();
+    }
+  }
+
+  // A list file in the list directory.
+  int FileList(std::string const& name) {
+    auto found = list_ids.find(name);
+    if (found != list_ids.end()) return found->second;
     std::unique_ptr<WordList> list(new WordList);
     std::string why;
     if (!list->Open(list_dir + "/" + name + ".list", &why)) {
@@ -2471,7 +2722,11 @@ class LazyExprEngine {
         name += "^" + std::string(arg, q);
       }
     } else if (best_known > 0 && HasFame(category)) {
-      name += "^" + std::to_string(best_known);
+      // (Only if it's big: @herb is Wiktionary's herbs too, "sage" among
+      // them, which the best known of Wikidata's leave out.)
+      const int whole = name.find(':') == std::string::npos ? LoadList(name) : -1;
+      if (whole < 0 || lists[whole]->entries() > kWholeLooseEntries)
+        name += "^" + std::to_string(best_known);
     }
     *list = LoadList(name);
     if (*list < 0) return NULL;

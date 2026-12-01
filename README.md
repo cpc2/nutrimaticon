@@ -234,7 +234,9 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
    word types (`@noun`, `@verb`, `@adj`, `@word`, ...) and Wiktionary's
    topical categories (`@bird`, `@cheese`, ...), and optionally the
    [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict)
-   (`cmudict.dict`) for `@rhymes:`, `@sounds:` and `@syl:`. Words are filed
+   (`cmudict.dict`) for `@rhymes:`, `@sounds:` and `@syl:`, and the public
+   domain [Moby Thesaurus II](https://github.com/words/moby) (`words.txt`,
+   25 MB) for more synonyms in `@syn:` than Wiktionary's. Words are filed
    in Wiktionary's most specific category ("robin" in "Muscicapids"), so
    also fetch its category tree, for `@bird` to have the words of its
    subcategories (about 30 small pages from the Wiktionary API):
@@ -244,8 +246,10 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
      ```
 
 2. For the categories of things (`@film`, `@pokemon`, `@actor`, hundreds
-   more) and their qualifiers (`@actor:american:male`), extract the items
-   from the same Wikidata dump used for the index (about an hour):
+   more), their qualifiers (`@actor:american:male`, `@country:asia`), the
+   living things of the tree of life (`@bird:corvid`) and the codes
+   (`@elementsymbol`, `@airportcode`), extract the items from the same
+   Wikidata dump used for the index (about two hours):
 
      ```
      zcat latest-all.json.gz | build/extract-wikidata -i > wikidata-items.tsv
@@ -258,12 +262,13 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
      build/dump-index -w 2000 wiki.index > word-counts.txt
      source/make-lists.py --wiktionary kaikki.org-dictionary-English.jsonl.gz \
          --topics wiktionary-topics.tsv --cmudict cmudict.dict \
-         --word-counts word-counts.txt lists-src
+         --word-counts word-counts.txt --moby words.txt lists-src
      source/make-itemdb.py --common-words lists-src/word.txt \
          --qrank qrank.csv.gz wikidata-items.tsv itemdb-src
      mkdir -p lists
-     cp lists-src/pron.dict lists-src/lookup-wikt.tsv itemdb-src/itemdb.bin \
-        itemdb-src/qualifiers.tsv itemdb-src/categories.tsv itemdb-src/lookup.tsv lists/
+     cp lists-src/pron.dict lists-src/lookup-wikt.tsv lists-src/thesaurus.tsv \
+        lists-src/sublists.tsv itemdb-src/itemdb.bin itemdb-src/qualifiers.tsv \
+        itemdb-src/categories.tsv itemdb-src/lookup.tsv lists/
      source/combine-lists.py lists-src itemdb-src/lists > lists.tsv
      while IFS=$'\t' read -r name a b; do
        cat "$a" ${b:+"$b"} | build/make-list lists/$name.list
@@ -278,9 +283,11 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
    (`<@@film>`, which use the best known 500). Without `--qrank` it's the
    number of Wikipedias alone.
 
-   `itemdb.bin` is what qualified lists are made from, `lookup*.tsv` and
-   `categories.tsv` are for the web page (what a result is, and the list
-   suggestions), and `qualifiers.tsv` is for suggesting qualifiers. Any list
+   `itemdb.bin` is what qualified lists are made from, `thesaurus.tsv` is
+   for `@syn:`, `@ant:` and `@kindof:`, `lookup*.tsv` and `categories.tsv`
+   are for the web page (what a result is, and the list suggestions), and
+   `qualifiers.tsv` and `sublists.tsv` (the lists under each, as in
+   `@bird:birdofprey`) are for suggesting qualifiers. Any list
    of words or phrases, one per line, can be made into a list file with
    `make-list`. The biggest, `@wikidata` (every name of every item with
    articles in two Wikipedias, about 10 million), takes about 4 GB of memory

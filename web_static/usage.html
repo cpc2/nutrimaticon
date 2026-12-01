@@ -362,8 +362,35 @@ he's in), <tt>@character:harrypotter</tt>, <tt>@song:beatles</tt>,
 be a country (by name or demonym), a gender, a decade or year (of release
 or founding; <tt>born1950s</tt> and <tt>died1990s</tt> for people), or the
 name of anything a fact points to (a series, a universe, a genre, an
-author, a team, an award, a type), written without spaces. The search box
-suggests them as you type after the colon.</p>
+author, a team, an award, a type, a league or sport, a continent), written
+without spaces: <tt>@country:asia</tt>, <tt>@actor:asian</tt>,
+<tt>@sportsteam:nba</tt>. Living things from Wikidata's tree of life
+(<tt>@bird</tt>, <tt>@mammal</tt>, <tt>@plant</tt>...) take the groups above
+them: <tt>@bird:corvid</tt>, <tt>@mammal:primate</tt>, <tt>@bird:accipitridae</tt>.
+The search box suggests them as you type after the colon.</p>
+
+<p>Any list can also be <b>cut down to the entries of another</b> by naming
+it after a colon: <tt><a href="/?q=%40noun%3Aslang">@noun:slang</a></tt> is
+nouns that are slang, <tt>@word:british</tt> British English words,
+<tt>@bird:birdofprey</tt> the birds in Wiktionary's "birds of prey". (A
+word that's a fact about things is taken as that first, for lists of
+things.) The search box suggests the lists under a list after its colon;
+the most specific ones are only offered that way.</p>
+
+<p><tt>@syn:</tt><i>word</i>, <tt>@opp:</tt><i>word</i> and
+<tt>@kindof:</tt><i>word</i> are the word's <b>synonyms</b>, <b>antonyms</b>
+and <b>kinds</b> (and their kinds, a few levels down), from Wiktionary's
+thesaurus and entries: <tt><a href="/?q=%40syn%3Ahappy">@syn:happy</a></tt>,
+<tt>@opp:big</tt>, <tt>@kindof:dog</tt> ("poodle", "beagle"...). Write the
+word without spaces (<tt>@syn:bigshot</tt>). Inflected words work too:
+<tt>@syn:eggs</tt> has "ova", <tt>@syn:parts</tt> "pieces".</p>
+
+<p><tt>@in:</tt><i>text</i> is every run of two or more of the text's
+letters, for <b>hidden words</b>: in "some semester maybe",
+<tt><a href="/?q=4%3A%40in%3Asomesemestermaybe">4:@in:somesemestermaybe</a></tt>
+finds "term", and <tt>@in:swindontown&amp;"__ ___"</tt> finds "on tow"
+(runs can have a space or two in them). Write the text without spaces, up to
+60 letters; the length or other parts of the pattern pick out the answer.</p>
 
 <p><tt>^</tt> and a number keeps only the <b>best known</b> of such a list:
 <tt><a href="/?q=%22%40film%5E100%22">@film^100</a></tt> is the 100 best
@@ -384,7 +411,8 @@ and any letter, <tt>&lt;(ing)@@film&gt;</tt> a film around "ing". With
 letter changed, anagrammed), and after a slash any of them can be:
 <tt>"_{6}"/@@film</tt> is six letters all from one film. An anagram can have
 one such list. Only entries of 3 to 16 letters count, and for lists of
-things from Wikidata only the 500 best known, unless the name says
+things from Wikidata with more than 5,000 entries only the 500 best known
+(smaller ones, like <tt>@@herb</tt>, are used whole), unless the name says
 (<tt>@@film^2000</tt>, or <tt>@@comuneofitaly^all</tt>); other lists can
 have up to 20,000 entries. More entries make a search slower, and its
 results mostly anagrams of things nobody has heard of.</p>

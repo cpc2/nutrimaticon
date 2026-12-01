@@ -65,6 +65,7 @@ TAG_LISTS = {
     "New-Zealand": "newzealand", "South-Africa": "southafrican",
     "India": "indianenglish",
 }
+ABBREVIATION_TAGS = {"abbreviation", "initialism"}
 
 # Wikidata categories: list name -> classes (instance of, with subclasses).
 CLASSES = {
@@ -240,6 +241,9 @@ IRREGULAR = {"men": "man", "women": "woman", "children": "child", "mice": "mouse
              "oxen": "ox", "dice": "die", "cacti": "cactus", "fungi": "fungus"}
 
 
+ES_PLURALS = ("ches", "shes", "sses", "xes", "zes")
+
+
 def singular(word, nouns):
     if word in IRREGULAR:
         return IRREGULAR[word]
@@ -250,9 +254,11 @@ def singular(word, nouns):
         tries.append(word[:-3] + "y")
     if word.endswith("ves"):
         tries += [word[:-3] + "f", word[:-3] + "fe"]
-    if word.endswith("es"):
-        tries.append(word[:-2])
-    tries.append(word[:-1])
+    # ("Trees" is "tree", though "tre" is a noun too; "foxes" is "fox".)
+    if word.endswith(ES_PLURALS):
+        tries += [word[:-2], word[:-1]]
+    else:
+        tries += [word[:-1], word[:-2]]
     for w in tries:
         if w in nouns:
             return w
@@ -278,40 +284,112 @@ def list_name(category, is_set, nouns):
 MEMBER_TYPES = {"set", "type", "name"}
 
 
+# Sets of these are things of something, not that thing: horse colors
+# aren't horses, nor aircraft components aircraft.
+PART_HEADS = {"part", "component", "color", "colour", "sound", "tissue", "cut"}
+# And sets filed under something they're related to, or only some of are.
+NOT_KIND = {("eggs", "birds"), ("biomolecules", "body parts"), ("pome fruits", "shrubs"),
+            ("conifers", "shrubs"), ("alliums", "root vegetables"),
+            ("grape cultivars", "wines"), ("daturas", "recreational drugs")}
+
+
+def topic_head(label):
+    """The head noun of a topic, singular-ish ("birds of prey" -> "bird",
+    "lamiales order plants" -> "plant")."""
+    words = re.sub(r"[^a-z ]", " ", label.lower()).split()
+    if not words:
+        return ""
+    at = next((i - 1 for i, w in enumerate(words) if i and w in ("of", "for", "in", "and")),
+              len(words) - 1)
+    w = words[at]
+    if w in IRREGULAR:
+        return IRREGULAR[w]
+    if len(w) <= 3 or w.endswith("ss") or not w.endswith("s"):
+        return w
+    if w.endswith("ies"):
+        return w[:-3] + "y"
+    return w[:-2] if w.endswith(ES_PLURALS) else w[:-1]
+
+
 def load_topic_tree(path):
-    """{label (lowercase): (is a set of things, [parent labels])}, from
-    fetch-wiktionary-topics.py."""
+    """{label (lowercase): (is a set of things, [parent labels], [partial
+    parents])}, from fetch-wiktionary-topics.py. The parents are those the
+    topic's things are kinds of, and the partial ones those only some of
+    them are (see kind_of_parents)."""
     tree = {}
     with open(path, encoding="utf-8") as f:
         for line in f:
             label, types, parents = (line.rstrip("\n").split("\t") + ["", ""])[:3]
             tree[label.lower()] = (bool(set(types.split(",")) & MEMBER_TYPES),
                                    [p.lower() for p in parents.split("|") if p])
-    return tree
+    return {label: (is_set,) + kind_of_parents(label, is_set, parents, tree)
+            for label, (is_set, parents) in tree.items()}
 
 
-def roll_up(topics, tree):
+def kind_of_parents(label, is_set, parents, tree):
+    """The parents of a set whose things are things of the parent's kind
+    too, and those only some of its things are: camelids are mammals and
+    even-toed ungulates, but animal body parts are body parts, not animals,
+    and the lamiales are plants, only some of them shrubs (a parent named
+    like the set says which kind it is)."""
+    if not is_set:
+        return parents, []
+    head = topic_head(label)
+    sets = [p for p in parents if p in tree and tree[p][0] and (label, p) not in NOT_KIND]
+    same = [p for p in sets if topic_head(p) == head]
+    if head in PART_HEADS:
+        return same, []
+    if same:
+        return same, [p for p in sets if p not in same]
+    return sets, []
+
+
+def topic_nouns(label):
+    """The nouns of a topic, singular, for definitions to mention ("spices
+    and herbs" -> spice, herb)."""
+    out = set()
+    for w in re.sub(r"[^a-z ]", " ", label.lower()).split():
+        if w not in ("of", "for", "in", "and", "the", "a"):
+            out.add(topic_head(w))
+    return out
+
+
+def roll_up(topics, tree, glosses=None):
     """Adds each category's words to the categories above it ("robin" is in
     "Muscicapids", so it's in "Perching birds" and "Birds" too), through
     categories that are sets of things: "Birdwatching" is under "Birds" but
-    a binocular isn't a bird."""
+    a binocular isn't a bird. Up a partial parent ("Beech family plants" to
+    "Trees") go the words whose definitions say they're one ("any tree of
+    the genus Fagus")."""
     names = {}
     for name in topics:
         names.setdefault(name.lower(), name)
+    glosses = glosses or {}
+    def mentioned(words, parent):
+        pattern = re.compile(r"\b(%s)(e?s)?\b" % "|".join(
+            re.escape(n) for n in topic_nouns(parent)))
+        return {w for w in words if pattern.search(glosses.get(w, ""))}
     out = collections.defaultdict(set)
     for name, words in topics.items():
         out[name] |= words
         key = name.lower()
         if key not in tree or not tree[key][0]:
             continue
-        seen, stack = {key}, list(tree[key][1])
+        reached = collections.defaultdict(set)
+        reached[key] = set(words)
+        stack = [(key, set(words))]
         while stack:
-            p = stack.pop()
-            if p in seen or p not in tree or not tree[p][0]:
-                continue
-            seen.add(p)
-            out[names.get(p, p)] |= words
-            stack.extend(tree[p][1])
+            at, ws = stack.pop()
+            ups = [(p, ws) for p in tree[at][1]]
+            ups += [(p, mentioned(ws, p)) for p in tree[at][2]]
+            for p, pw in ups:
+                if p not in tree or not tree[p][0]:
+                    continue
+                new = pw - reached[p]
+                if new:
+                    reached[p] |= new
+                    out[names.get(p, p)] |= new
+                    stack.append((p, new))
     return out
 
 
@@ -336,7 +414,101 @@ def common_words(path, lists, n):
     return {spelled[w] for _, w in counted[:n]}
 
 
-def wiktionary_lists(path, out, tree=None, counts=None, common=30000):
+class Relations:
+    """Synonyms, antonyms and kinds of things, for @syn:word, @opp:word and
+    @kindof:word (find-expr reads thesaurus.tsv from the list directory):
+    "relation:key<TAB>entry" lines, sorted (in C order), where key is the
+    word normalized without spaces and entry is normalized. Synonyms and
+    antonyms go both ways; a word's kinds are its hyponyms and the words
+    that have it as a hypernym ("poodle" is a kind of dog either way).
+    Inflected forms are related like their words, as clues have them:
+    "parts" to "pieces", "towed" to "pulled", "eggs" to "ova"."""
+
+    # Inflections that pair up, by their tags.
+    FORMS = {"noun": [("pl", {"plural"})],
+             "verb": [("3s", {"third-person"}), ("ing", {"present", "participle"}),
+                      ("past", {"past"})],
+             "adj": [("er", {"comparative"}), ("est", {"superlative"})]}
+
+    def __init__(self):
+        self.pairs = set()  # (relation, word, word), normalized
+        self.forms = collections.defaultdict(lambda: collections.defaultdict(set))
+
+    def add(self, word, where):
+        a = itemdb.normalize(word)
+        if not a:
+            return
+        for field, rel, back in (("synonyms", "syn", "syn"), ("antonyms", "opp", "opp"),
+                                 ("hyponyms", "kindof", None), ("hypernyms", None, "kindof")):
+            for x in where.get(field) or ():
+                other = x.get("word") if isinstance(x, dict) else None
+                if not other or other.startswith("Thesaurus:") or SYMBOLS.intersection(other):
+                    continue
+                b = itemdb.normalize(other)
+                if not b or b == a:
+                    continue
+                if rel:
+                    self.pairs.add((rel, a, b))
+                if back:
+                    self.pairs.add((back, b, a))
+
+    def add_moby(self, path):
+        """Synonyms from the Moby Thesaurus II (public domain, Grady Ward):
+        "word,synonym,synonym..." lines, taken both ways."""
+        count = len(self.pairs)
+        with open(path, encoding="latin-1") as f:
+            for line in f:
+                words = [itemdb.normalize(w) for w in line.strip().split(",")]
+                a = words[0] if words else ""
+                if not a:
+                    continue
+                for b in words[1:]:
+                    if b and b != a:
+                        self.pairs.add(("syn", a, b))
+                        self.pairs.add(("syn", b, a))
+        print("moby: %d more relations" % (len(self.pairs) - count), file=sys.stderr)
+
+    def add_forms(self, word, entry):
+        """The inflected forms of an entry (as make-lists reads them)."""
+        kinds = self.FORMS.get(entry.get("pos"))
+        a = itemdb.normalize(word)
+        if not kinds or not a:
+            return
+        for form in entry.get("forms") or []:
+            tags, text = set(form.get("tags") or []), form.get("form")
+            if not text or tags & SKIP_FORM_TAGS or SYMBOLS.intersection(text):
+                continue
+            for code, want in kinds:
+                # ("past" and not "participle": the simple past; a verb's
+                # past participle is usually the same.)
+                if want <= tags and not (code == "past" and "participle" in tags):
+                    f = itemdb.normalize(text)
+                    if f and f != a:
+                        self.forms[a][code].add(f)
+
+    def write(self, out):
+        path = os.path.join(out, "thesaurus.tsv")
+        count = 0
+        with open(path + ".unsorted", "w", encoding="utf-8") as f:
+            def put(rel, a, b):
+                f.write("%s:%s\t%s\n" % (rel, a.replace(" ", ""), b))
+            for rel, a, b in self.pairs:
+                put(rel, a, b)
+                count += 1
+                fa, fb = self.forms.get(a), self.forms.get(b)
+                if not fa or not fb:
+                    continue
+                for code in fa.keys() & fb.keys():
+                    for x in fa[code]:
+                        for y in fb[code]:
+                            put(rel, x, y)
+                            count += 1
+        itemdb.sort_file(path + ".unsorted", path, out, key="1,2")
+        os.remove(path + ".unsorted")
+        print("thesaurus.tsv: %d relations" % count, file=sys.stderr)
+
+
+def wiktionary_lists(path, out, tree=None, counts=None, common=30000, moby=None):
     lists = collections.defaultdict(set)
     topics = collections.defaultdict(set)
     opener = gzip.open if path.endswith(".gz") else open
@@ -345,6 +517,8 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000):
     # "normalized word<TAB>word<TAB>part of speech<TAB>first definition").
     lookup_path = os.path.join(out, "lookup-wikt.unsorted")
     lookup = open(lookup_path, "w", encoding="utf-8")
+    relations = Relations()
+    glosses = {}  # word -> definitions of its senses in topics, lowercase
     with opener(path, "rt", encoding="utf-8") as f:
         for line in f:
             entry = json.loads(line)
@@ -358,7 +532,10 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000):
             if senses and all("misspelling" in (s.get("tags") or []) for s in senses):
                 continue
             gloss = ""
+            relations.add(word, entry)
+            relations.add_forms(word, entry)
             for sense in senses:
+                relations.add(word, sense)
                 for g in sense.get("glosses") or []:
                     gloss = gloss or g
                 tags = sense.get("tags") or []
@@ -366,10 +543,19 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000):
                     for t in tags:
                         if t in TAG_LISTS:
                             lists[TAG_LISTS[t]].add(word)
+                # (Topics have things by name: "AKK", the Alaskan Klee Kai,
+                # is in @abbreviation, not @dog.)
+                if ABBREVIATION_TAGS.intersection(tags):
+                    continue
+                in_topic = False
                 for c in sense.get("categories") or []:
                     name = c.get("name") if isinstance(c, dict) else None
                     if name and not NOT_TOPICS.search(name) and len(name) <= 40:
                         topics[name].add(word)
+                        in_topic = True
+                if in_topic:  # (for roll_up)
+                    text = " ".join(sense.get("glosses") or []).lower()
+                    glosses[word] = (glosses.get(word, "") + " " + text)[:600]
             norm = itemdb.normalize(word)
             if norm:
                 clean = lambda t: " ".join(t.split())[:200]
@@ -393,8 +579,11 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000):
     itemdb.sort_file(lookup_path, os.path.join(out, "lookup-wikt.tsv"), out)
     os.remove(lookup_path)
     print("wiktionary: %d English entries" % entries, file=sys.stderr)
+    if moby:
+        relations.add_moby(moby)
+    relations.write(out)
     if tree:
-        topics = roll_up(topics, tree)
+        topics = roll_up(topics, tree, glosses)
     # Topical categories with enough words. With the tree, only its topics
     # (and KEEP_TOPICS), named in the singular when they're sets of things.
     nouns = {w.lower() for w in lists["noun"] if " " not in w}
@@ -428,6 +617,38 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000):
             write(out, rname, related)
             kinds[rname] = "related"
     print("wiktionary: %d topical lists" % len(kinds), file=sys.stderr)
+    # The lists under each (for qualifiers: @bird:birdofprey), and the tag
+    # lists for word types (@noun:slang).
+    sub = collections.defaultdict(set)
+    if tree:
+        named = {label: list_name(label, True, nouns) for label, (is_set, *_) in tree.items()
+                 if is_set}
+        for label, name in named.items():
+            if kinds.get(name) != "set":
+                continue
+            seen, stack = {label}, list(tree[label][1])
+            while stack:
+                p = stack.pop()
+                if p in seen or p not in named:
+                    continue
+                seen.add(p)
+                if kinds.get(named[p]) == "set" and named[p] != name:
+                    sub[named[p]].add(name)
+                stack.extend(tree[p][1])
+    tags = sorted(set(TAG_LISTS.values()) | {"common"})
+    for name in ("noun", "verb", "adj", "adv", "word", "phrase", "name", "intj"):
+        sub[name].update(tags)
+    # "name<TAB>list under it<TAB>folded": a list under another is folded
+    # into it (offered as a qualifier, not on its own, on the web page)
+    # unless its name is an everyday word (@dog, not @muscicapid).
+    everyday = set()
+    if counts:
+        everyday = {w.lower() for w in common_words(counts, lists, 10000)}
+    with open(os.path.join(out, "sublists.tsv"), "w", encoding="utf-8") as f:
+        for name in sorted(sub):
+            for s in sorted(sub[name]):
+                folded = s not in everyday and s not in tags
+                f.write("%s\t%s\t%d\n" % (name, s, folded))
     # Function words have rare noun or adjective senses too ("no ifs, ands or
     # buts"), which would make "@adj @noun" match "and other"; leave them
     # out of the open word classes.
@@ -559,6 +780,8 @@ def main():
     parser.add_argument("--common", type=int, default=30000,
                         help="how many words @common has (default 30000)")
     parser.add_argument("--wikidata", help="output of extract-wikidata -c")
+    parser.add_argument("--moby", help="the Moby Thesaurus II (words.txt or "
+                        "mthesaur.txt): more synonyms for @syn:")
     parser.add_argument("--cmudict", help="CMU Pronouncing Dictionary "
                         "(cmudict.dict), for @rhymes:, @sounds: and @syl:")
     parser.add_argument("--words", help="word.txt from --wiktionary: aliases "
@@ -568,7 +791,8 @@ def main():
     os.makedirs(args.outdir, exist_ok=True)
     if args.wiktionary:
         tree = load_topic_tree(args.topics) if args.topics else None
-        wiktionary_lists(args.wiktionary, args.outdir, tree, args.word_counts, args.common)
+        wiktionary_lists(args.wiktionary, args.outdir, tree, args.word_counts, args.common,
+                         args.moby)
     if args.cmudict:
         pronunciations(args.cmudict, args.outdir)
     if args.wikidata:

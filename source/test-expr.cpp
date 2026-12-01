@@ -698,6 +698,64 @@ int main(int argc, char *argv[]) {
   TestParseFails("@foo:bar");
   remove("pron.dict");
 
+  // A list qualified by another: the entries in both.
+  WriteList("blue", {"navy blue", "sky", "teal"});
+  TestIndex(
+      "@color:blue ",
+      "navy blue ",
+      "red ");
+  TestIndex(
+      "@thing:blue ",
+      "sky ",
+      "teal ");
+  TestParseFails("@color:nosuchlist");
+  TestParseFails("@nosuchlist:blue");
+  remove("blue.list");
+
+  // The thesaurus (thesaurus.tsv, sorted).
+  {
+    FILE* fp = fopen("thesaurus.tsv", "w");
+    fputs("kindof:dog\thound\n"
+          "kindof:dog\tpoodle\n"
+          "kindof:hound\tbeagle\n"
+          "opp:big\tsmall\n"
+          "opp:small\tbig\n"
+          "syn:big\tlarge\n"
+          "syn:big\ttoo big\n"
+          "syn:bigger\tlarger\n"
+          "syn:large\tbig\n", fp);
+    fclose(fp);
+  }
+  TestIndex(
+      "@syn:big ",
+      "large ",
+      "larger ");
+  TestIndex(
+      "\"@syn:big\" ",
+      "too big ",
+      "big ");
+  TestIndex(
+      "@opp:small ",
+      "big ",
+      "small ");
+  TestIndex(  // kinds of kinds
+      "@kindof:dog ",
+      "beagle ",
+      "dog ");
+  TestIndex(  // hidden words
+      "@in:somesemestermaybe&4:_* ",
+      "term ",
+      "team ");
+  TestIndex(  // across words
+      "@in:swindontown&\"__ ___\" ",
+      "on tow ",
+      "in tow ");
+  TestParseFails("@in:a:b");
+  TestParseFails("@syn:qqq");    // not in it
+  TestParseFails("@syn:a:b");    // one word
+  remove("thesaurus.tsv");
+  TestParseFails("@syn:big");    // no thesaurus
+
   TestParseFails("@nosuchlist");
   TestParseFails("@");
   remove("color.list");

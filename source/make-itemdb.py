@@ -102,7 +102,7 @@ CLASSES = {
     "rocket": ["Q41291"], "spacecraft": ["Q40218"], "train": ["Q870"],
     "planet": ["Q634"], "moon": ["Q2537"], "star": ["Q523"], "asteroid": ["Q3863"],
     "galaxy": ["Q318"], "mineral": ["Q7946"], "gemstone": ["Q83437"],
-    "dinosaur": ["Q430"], "disease": ["Q12136"], "drug": ["Q12140"],
+    "disease": ["Q12136"], "drug": ["Q12140"],
     "chemical": ["Q11173"], "aminoacid": ["Q8066"], "protein": ["Q8054"],
     "bone": ["Q265868"], "muscle": ["Q7365"], "organ": ["Q712378"],
     "sport": ["Q349"], "olympicsport": ["Q212434"], "game": ["Q11410"],
@@ -127,7 +127,8 @@ CLASSES = {
     "footballclub": ["Q476028"], "basketballteam": ["Q13393265"],
     "baseballteam": ["Q13027888"], "hockeyteam": ["Q4498974"],
     # (Famous horses are instances of "horse"; no item is a "racehorse".)
-    "racehorse": ["Q726"], "tree": ["Q10884"], "flower": ["Q506"],
+    # (Not "tree": its instances are single trees, "President" and such.)
+    "racehorse": ["Q726"], "flower": ["Q506"],
     "fruit": ["Q3314483"], "vegetable": ["Q11004"], "spice": ["Q42527"],
     "herb": ["Q207123"], "drink": ["Q40050"], "liqueur": ["Q178780"],
     "pasta": ["Q178"], "bread": ["Q7802"], "dessert": ["Q182940"],
@@ -253,10 +254,45 @@ KEEP_PLACES = set("""
     militaryacademy disputedterritory
     """.split())
 
+# Living things, from the tree of life (parent taxon, P171): list name ->
+# scientific names of the taxa it has everything under (but for those in
+# TAXA_EXCEPT). Taxa are in these lists if they have an English name, or
+# articles in TAXA_FAMOUS Wikipedias ("Tyrannosaurus"); these lists also
+# take qualifiers for the taxa above them (@bird:corvid, @mammal:primate).
+TAXA = {
+    "animal": ["Animalia"], "mammal": ["Mammalia"], "bird": ["Aves"],
+    "reptile": ["Reptilia"], "amphibian": ["Amphibia"],
+    "fish": ["Actinopterygii", "Chondrichthyes", "Myxini", "Petromyzontiformes",
+             "Dipnoi", "Actinistia"],
+    "insect": ["Insecta"], "arachnid": ["Arachnida"], "spider": ["Araneae"],
+    "crustacean": ["Crustacea"], "mollusk": ["Mollusca"], "snake": ["Serpentes"],
+    "lizard": ["Lacertilia"], "turtle": ["Testudines"], "frog": ["Anura"],
+    "shark": ["Selachimorpha"], "cetacean": ["Cetacea"], "primate": ["Primates"],
+    "rodent": ["Rodentia"], "bat": ["Chiroptera"], "carnivore": ["Carnivora"],
+    "felid": ["Felidae"], "canid": ["Canidae"], "beetle": ["Coleoptera"],
+    "ant": ["Formicidae"], "bee": ["Anthophila"], "dinosaur": ["Dinosauria"],
+    "plant": ["Plantae"], "fungus": ["Fungi"], "bacterium": ["Bacteria"],
+}
+# (Birds are dinosaurs, so reptiles too, as Wikidata has it.)
+TAXA_EXCEPT = {"dinosaur": ["Aves"], "reptile": ["Aves"], "fish": ["Tetrapoda"]}
+TAXA_FAMOUS = 10
+# Taxon ranks whose English names are kinds (species), not groups ("crows").
+SPECIES_RANKS = {"Q7432", "Q68947", "Q767728", "Q630771"}  # species, subspecies, variety, form
+
+# Lists of codes, by the property they're in (text): "elementsymbol" has
+# "Fe". (US state codes are the end of their ISO 3166-2 codes: "US-CA".)
+CODES = {
+    "elementsymbol": ["P246"], "countrycode": ["P297"], "countrycode3": ["P298"],
+    "ioccode": ["P984"], "airportcode": ["P238"], "icaocode": ["P239"],
+    "airlinecode": ["P229"], "currencycode": ["P498"], "ticker": ["P249"],
+    "languagecode": ["P218"], "languagecode3": ["P219", "P220"],
+}
+US_STATE = "Q35657"
+
 # Facts used as qualifiers, and how their values are named.
 ITEM_FACTS = ["P31", "P106", "P27", "P21", "P17", "P495", "P131", "P136", "P1080",
               "P1441", "P179", "P361", "P50", "P57", "P86", "P161", "P175", "P176",
-              "P39", "P54", "P463", "P1303", "P166", "P140"]
+              "P39", "P54", "P463", "P1303", "P166", "P140", "P30", "P118", "P641"]
 COUNTRY_FACTS = {"P27", "P17", "P495"}
 GENDER_WORDS = {"Q6581097": ["male", "man", "men"], "Q6581072": ["female", "woman", "women"]}
 STOP = {"of", "the", "a", "an", "in", "and", "type", "class", "species", "kind"}
@@ -271,7 +307,7 @@ def parse_facts(field):
     facts = {}
     for part in field.split(";") if field else ():
         prop, _, values = part.partition(":")
-        facts[prop] = values.split(",") if values else []
+        facts.setdefault(prop, []).extend(values.split(",") if values else [])
     return facts
 
 
@@ -299,6 +335,60 @@ def lines(path, kind):
         for line in f:
             if line.startswith(kind):
                 yield line.rstrip("\n").split("\t")
+
+
+def taxon_ancestors(parents, n, limit=300):
+    """The taxa above taxon n (Q number), from parent taxon lines."""
+    seen, stack = set(), [n]
+    while stack and len(seen) < limit:
+        p = parents.get(stack.pop())
+        if p is None:
+            continue
+        for a in (p if isinstance(p, tuple) else (p,)):
+            if a not in seen:
+                seen.add(a)
+                stack.append(a)
+    return seen
+
+
+def taxon_names(facts, words):
+    """A taxon's English names (P1843): as they are for species, and in the
+    singular too for groups ("crows" and "crow" for the genus Corvus)."""
+    out = []
+    for nm in facts.get("P1843", ()):
+        nm = " ".join(nm.split())
+        if not nm or nm in out:
+            continue
+        out.append(nm)
+        if not SPECIES_RANKS.intersection(facts.get("P105", ())):
+            single = singular_name(nm, words)
+            if single not in out:
+                out.append(single)
+    return out
+
+
+def looks_scientific(name, scientific):
+    """A name that's a scientific name, not an English one: the taxon's own
+    ("Corvus") or a binomial ("Panthera leo")."""
+    if normalize(name) in scientific:
+        return True
+    words = name.split()
+    return len(words) >= 2 and words[0][:1].isupper() and words[0][1:].islower() and \
+        all(w.islower() for w in words[1:])
+
+
+def singular_name(name, words):
+    """English names of groups are plural ("crows", "true finches"): the
+    singular when its last word is a word."""
+    if not name.endswith("s") or name.endswith("ss"):
+        return name
+    for cut, add in (("ies", "y"), ("es", ""), ("s", "")):
+        if name.endswith(cut):
+            single = name[:-len(cut)] + add
+            last = single.split()[-1].lower() if single.split() else ""
+            if last in words:
+                return single
+    return name
 
 
 def descendants(children, roots, max_depth=6, max_size=50000):
@@ -347,11 +437,26 @@ def main():
     for _, qid, parents in lines(args.items, "S\t"):
         for p in parents.split(","):
             children[p].append(qid)
+    # The tree of life: parent taxa by Q number (one, or a tuple of them).
+    # The taxa above others are named by facts too (as qualifiers).
+    taxon_parents = {}
+    wanted = set()
+    for _, qid, parents in lines(args.items, "T\t"):
+        ps = tuple(n for n in map(qnum, parents.split(",")) if n is not None)
+        if ps:
+            taxon_parents[qnum(qid)] = ps[0] if len(ps) == 1 else ps
+            wanted.update(ps)
+    log("pass 0: %d taxa" % len(taxon_parents))
+    scientific = {s for names in list(TAXA.values()) + list(TAXA_EXCEPT.values())
+                  for s in names}
+    taxon_ids = collections.defaultdict(list)  # scientific name -> [(sitelinks, n)]
     counts = collections.Counter()
     digits = collections.Counter()
-    wanted = set()
     for f in lines(args.items, "I\t"):
         qid, sitelinks, desc, names, facts = f[1], int(f[2]), f[3], f[4], parse_facts(f[5])
+        for s in facts.get("P225", ()):
+            if s in scientific:
+                taxon_ids[s].append((sitelinks, qnum(qid)))
         for prop in ITEM_FACTS:
             for v in facts.get(prop, ()):
                 n = qnum(v)
@@ -364,6 +469,14 @@ def main():
                 if any(ch.isdigit() for ch in first):
                     digits[c] += 1
     log("pass 1: %d classes with items, %d items named by facts" % (len(counts), len(wanted)))
+    def taxon(s):
+        return max(taxon_ids[s])[1] if taxon_ids.get(s) else None
+    taxa_roots, taxa_except = {}, {}
+    for name, sci in TAXA.items():
+        taxa_roots[name] = {taxon(s) for s in sci} - {None}
+        taxa_except[name] = {taxon(s) for s in TAXA_EXCEPT.get(name, ())} - {None}
+        if not taxa_roots[name]:
+            log("warning: no taxon %s for @%s" % (", ".join(sci), name))
 
     # Pass 2: names (and demonyms, superclasses) of those items.
     value_names = {}
@@ -375,13 +488,18 @@ def main():
             parents_of[n] = ps.split(",")
     # (Also the classes above those, whose words qualifiers leave out.)
     parent_set = {qnum(p) for ps in parents_of.values() for p in ps}
+    continents = {}  # country -> its continents (for its people and places)
     for f in lines(args.items, "I\t"):
         n = qnum(f[1])
         if n not in wanted and n not in parent_set:
             continue
-        value_names[n] = f[4].split("|")
         facts = parse_facts(f[5])
+        value_names[n] = f[4].split("|") + taxon_names(facts, common)
         demonyms[n] = facts.get("P1549", [])
+        # (Countries have ISO codes. Only the first continent: the US is in
+        # Oceania and Asia too, by its islands, but its actors aren't.)
+        if facts.get("P30") and "P297" in facts:
+            continents[n] = facts["P30"][:1]
     log("pass 2: names of %d items" % len(value_names))
 
     # The categories: curated, then big classes by their label.
@@ -393,6 +511,8 @@ def main():
         categories[name] = (descendants(children, roots), True, MIN_SITELINKS.get(name, 2))
     for name in POSITIONS:
         categories[name] = (set(), False, MIN_SITELINKS.get(name, 2))
+    for name in TAXA:
+        categories[name] = (set(), False, 0)
     curated = list(CLASSES.items()) + list(OCCUPATIONS.items()) + list(POSITIONS.items())
     # (Classes the curated lists start from aren't listed again by label.)
     curated_roots = {r for _, roots in curated for r in roots}
@@ -400,6 +520,8 @@ def main():
     labels = {}  # (for categories.tsv, to check the curated ids)
     for name, roots in curated:
         labels[name] = " / ".join((value_names.get(qnum(r)) or ["?"])[0] for r in roots)
+    for name, sci in TAXA.items():
+        labels[name] = " / ".join(sci)
     places = descendants(children, PLACE_ROOTS, max_depth=8, max_size=10 ** 8)
     pruned = []
     for c, k in counts.most_common():
@@ -490,12 +612,40 @@ def main():
             keys[k] = len(postings)
             postings.append(array.array("I"))
         return keys[k]
+    codes = collections.defaultdict(set)
+    all_roots = set().union(*taxa_roots.values())
     with open(entries_path, "w", encoding="utf-8") as entries, \
          open(lookup_path, "w", encoding="utf-8") as lookup, \
          open(os.path.join(args.outdir, "lists", "wikidata.txt"), "w",
               encoding="utf-8") as everything:
         for f in lines(args.items, "I\t"):
             qid, sitelinks, desc, names, facts = f[1], int(f[2]), f[3], f[4].split("|"), parse_facts(f[5])
+            for name, props in CODES.items():
+                for p in props:
+                    # (Not numbers: tickers in Tokyo are "7974".)
+                    codes[name].update(v for v in facts.get(p, ())
+                                       if any(c.isalpha() for c in v))
+            if US_STATE in facts.get("P31", ()):
+                codes["usstatecode"].update(v[3:] for v in facts.get("P300", ())
+                                            if v.startswith("US-") and len(v) == 5)
+            # Living things: in the lists of the taxa above them, if they
+            # have an English name (or are famous by their scientific one).
+            q = qnum(qid)
+            taxa_cats, above = set(), ()
+            if q in taxon_parents:
+                above = taxon_ancestors(taxon_parents, q)
+                if above & all_roots:
+                    english = taxon_names(facts, common)
+                    sci = {normalize(s) for s in facts.get("P225", ())}
+                    if english or sitelinks >= TAXA_FAMOUS or \
+                            any(not looks_scientific(nm, sci) for nm in names if nm):
+                        taxa_cats = {name for name, roots in taxa_roots.items()
+                                     if above & roots and not above & taxa_except[name]}
+                    if english and not SPECIES_RANKS.intersection(facts.get("P105", ())):
+                        # (Groups by their name in the singular: "crow", not "crows".)
+                        english = [nm for nm in english
+                                   if singular_name(nm, common) == nm]
+                    names = names + [nm for nm in english if nm not in names]
             names = [n for n in names if n and not SYMBOLS.intersection(n)]
             if not names:
                 continue
@@ -516,6 +666,7 @@ def main():
                 for c in facts.get("P136", ()):
                     cats.update(by_genre.get(c, ()))
             cats.update(by_kind.get(qid, ()))
+            cats.update(taxa_cats)
             cats = {c for c in cats if sitelinks >= categories[c][2]}
             # Lookup: every name of every item, with its categories.
             cat_text = ",".join(sorted(cats))
@@ -528,7 +679,9 @@ def main():
             if not cats:
                 continue
             # Category entries: the label, and aliases that aren't just a word.
-            listed = names[:1] + [n for n in names[1:] if " " in n or n.lower() not in common]
+            # (Living things are by their English names, "lion" too.)
+            listed = names if taxa_cats else \
+                names[:1] + [n for n in names[1:] if " " in n or n.lower() not in common]
             for c in cats:
                 for nm in listed:
                     entries.write("%s\t%s\n" % (c, nm))
@@ -551,6 +704,14 @@ def main():
             for prop in ITEM_FACTS:
                 for v in facts.get(prop, ()):
                     item_keys.add("Q:" + v)
+            # Where in the world, from the country (@actor:asian, @city:europe).
+            for prop in COUNTRY_FACTS:
+                for v in facts.get(prop, ()):
+                    for c in continents.get(qnum(v), ()):
+                        item_keys.add("Q:" + c)
+            if taxa_cats:  # (the taxa above: @bird:corvid)
+                for a in above:
+                    item_keys.add("Q:Q%d" % a)
             for prop, prefix in (("P577", "y"), ("P571", "y"), ("P569", "born"), ("P570", "died")):
                 for v in facts.get(prop, ()):
                     if v.isdigit():
@@ -607,8 +768,14 @@ def main():
             f.write("%s\t%d\t%s\n" % (name, len(postings[k]) if k is not None else 0,
                                       labels.get(name, "")))
 
-    # Category lists, one text file each.
+    # Category lists, one text file each, and the codes.
     split_entries(entries_path, os.path.join(args.outdir, "lists"), set(categories))
+    for name, values in codes.items():
+        with open(os.path.join(args.outdir, "lists", name + ".txt"), "w", encoding="utf-8") as f:
+            for v in sorted(values):
+                if not SYMBOLS.intersection(v):
+                    f.write(v + "\n")
+        log("@%s: %d codes" % (name, len(values)))
     os.remove(entries_path)
     sort_file(lookup_path, os.path.join(args.outdir, "lookup.tsv"), args.outdir)
     os.remove(lookup_path)

@@ -15,10 +15,11 @@
 // names "I<TAB>Qid<TAB>sitelinks<TAB>instance-of<TAB>occupations<TAB>
 // name|name...", which is enough to build lists such as all films.
 //
-// With -i, prints items for make-itemdb.py: the "S" lines as with -c, and
-// for every item with names "I<TAB>Qid<TAB>sitelinks<TAB>description<TAB>
-// name|name...<TAB>P31:Q1,Q2;P27:Q30;P569:1952;..." with the properties in
-// kFacts (items as ids, dates as years, text in English).
+// With -i, prints items for make-itemdb.py: the "S" lines as with -c, "T<TAB>
+// Qid<TAB>parent taxa" for every taxon, and for every item with names "I<TAB>
+// Qid<TAB>sitelinks<TAB>description<TAB>name|name...<TAB>P31:Q1,Q2;P27:Q30;
+// P569:1952;..." with the properties in kFacts (items as ids, dates as years,
+// text in English, codes as they are).
 //
 // The dump has one entity per line; this is a small streaming JSON scanner
 // that only decodes the fields it needs, since the dump is ~1.5 TB of JSON.
@@ -265,7 +266,21 @@ const char* const kFacts[] = {
     "P571",  // inception
     "P577",  // publication date
     "P1549", // demonym
+    "P30",   // continent
+    "P118",  // league
+    "P641",  // sport
+    // The tree of life: parent taxon, rank, scientific and English names.
+    "P171", "P105", "P225", "P1843",
+    // Codes (text): element symbols, country codes (ISO 3166-1 alpha-2 and
+    // alpha-3, IOC), airport and airline codes (IATA, ICAO), currency codes,
+    // ticker symbols, language codes (ISO 639-1, -2, -3) and subdivision
+    // codes ("US-CA").
+    "P246", "P297", "P298", "P984", "P238", "P239", "P229", "P230", "P498",
+    "P249", "P218", "P219", "P220", "P300",
 };
+
+// Ticker symbols are mostly qualifiers of "stock exchange" (P414).
+const char* const kQualifierFacts[] = {"P249"};
 
 struct Entity {
   bool is_item = false;
@@ -342,17 +357,40 @@ void ParseEntity(Scanner* s, Entity* e) {
         bool fact = false;
         if (e->want_facts)
           for (const char* f : kFacts) fact = fact || property == f;
-        if (values == NULL && !fact) {
+        const bool qualified = e->want_facts && property == "P414";
+        if (values == NULL && !fact && !qualified) {
           s->SkipValue();
           return;
         }
         s->Array([&]() {  // statements
           s->Object([&](std::string const& f1) {
+            if (f1 == "qualifiers" && qualified) {
+              return s->Object([&](std::string const& q) {
+                bool want = false;
+                for (const char* f : kQualifierFacts) want = want || q == f;
+                if (!want) return s->SkipValue();
+                s->Array([&]() {  // snaks
+                  s->Object([&](std::string const& f2) {
+                    if (f2 != "datavalue") return s->SkipValue();
+                    s->Object([&](std::string const& f3) {
+                      if (f3 != "value" || !s->Peek('"')) return s->SkipValue();
+                      s->String(&tmp);
+                      e->facts.push_back({q, tmp});
+                    });
+                  });
+                });
+              });
+            }
             if (f1 != "mainsnak") return s->SkipValue();
             s->Object([&](std::string const& f2) {
               if (f2 != "datavalue") return s->SkipValue();
               s->Object([&](std::string const& f3) {
                 if (f3 != "value") return s->SkipValue();
+                if (s->Peek('"') && fact) {  // (codes, scientific names)
+                  s->String(&tmp);
+                  e->facts.push_back({property, tmp});
+                  return;
+                }
                 if (!s->Peek('{')) return s->SkipValue();
                 std::string text, language;
                 s->Object([&](std::string const& f4) {
@@ -377,7 +415,9 @@ void ParseEntity(Scanner* s, Entity* e) {
                     s->SkipValue();
                   }
                 });
-                if (!text.empty() && language == "en")
+                // ("en", "en-gb", "en-us"...)
+                if (!text.empty() && language.compare(0, 2, "en") == 0 &&
+                    (language.size() == 2 || language[2] == '-'))
                   e->facts.push_back({property, text});
               });
             });
@@ -456,9 +496,21 @@ int main(int argc, char* argv[]) {
       };
       if (!e.subclass_of.empty())
         printf("S\t%s\t%s\n", e.id.c_str(), join(e.subclass_of, ',').c_str());
+      // The tree of life, every taxon of it: "T<TAB>Qid<TAB>parent taxa".
+      bool common_name = false;
+      if (items) {
+        std::vector<std::string> parents;
+        for (auto const& f : e.facts) {
+          if (f.first == "P171") parents.push_back(f.second);
+          if (f.first == "P1843") common_name = true;
+        }
+        if (!parents.empty())
+          printf("T\t%s\t%s\n", e.id.c_str(), join(parents, ',').c_str());
+      }
       // (With -i, classes are printed whatever their articles, as their
-      // names make qualifiers: "grass-type Pokémon" has no article.)
-      const bool is_class = items && !e.subclass_of.empty();
+      // names make qualifiers: "grass-type Pokémon" has no article; and so
+      // are living things with an English name, the "lesser grison" too.)
+      const bool is_class = items && (!e.subclass_of.empty() || common_name);
       if ((e.sitelinks < min_sitelinks && !is_class) ||
           (!items && e.instance_of.empty() && e.occupation.empty()))
         continue;

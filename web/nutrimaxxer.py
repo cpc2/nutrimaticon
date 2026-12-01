@@ -84,8 +84,10 @@ details ul { margin: 4px 0; }
 form { position: relative; }
 #tags { position: absolute; z-index: 10; left: 0; background: Canvas;
   color: CanvasText; border: 1px solid GrayText; max-height: 50vh;
-  overflow-y: auto; font-size: 0.9em; }
-#tags div { padding: 2px 6px; cursor: pointer; white-space: nowrap; }
+  max-width: 100%%; box-sizing: border-box; overflow-y: auto; font-size: 0.9em; }
+#tags div { padding: 2px 6px; cursor: pointer; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+#tags div:hover { background: color-mix(in srgb, CanvasText 12%%, Canvas); }
 #tags div.sel { background: Highlight; color: HighlightText; }
 #tags small { opacity: 0.7; }
 #suggest textarea { width: min(36em, 100%%); box-sizing: border-box; }
@@ -107,15 +109,15 @@ form { position: relative; }
 <script>
 document.addEventListener("DOMContentLoaded", function () {
   var box = document.querySelector("input[name=q]");
+  if (!box) return;
   var results = document.getElementById("results");
 
   // Recent searches, offered as suggestions in the search box.
   var recent = [];
-  try { recent = JSON.parse(localStorage.getItem("recent") || "[]"); } catch (e) {}
-  var list = document.getElementById("recent");
-  recent.forEach(function (q) {
-    var o = document.createElement("option"); o.value = q; list.appendChild(o);
-  });
+  try {
+    var stored = JSON.parse(localStorage.getItem("recent") || "[]");
+    if (Array.isArray(stored)) recent = stored;
+  } catch (e) {}
   box.form.addEventListener("submit", function () {
     var q = box.value.trim();
     if (!q) return;
@@ -124,85 +126,140 @@ document.addEventListener("DOMContentLoaded", function () {
   });
 
   // Typing "@" suggests word lists, and after "@list:" qualifiers (both
-  // fetched from the server when first needed).
-  var tags = null, quals = {}, qualFor = "";
-  var menu = document.getElementById("tags"), shown = [], sel = 0, at = -1;
+  // fetched from the server when first needed); otherwise recent searches.
+  var tags = null, quals = {};
+  var menu = document.getElementById("tags"), shown = [], mode = "", sel = -1, at = -1;
   function closeMenu() {
-    menu.hidden = true; shown = [];
-    if (box.dataset.list) box.setAttribute("list", box.dataset.list);
+    menu.hidden = true; shown = []; mode = ""; sel = -1;
   }
-  var SOUNDS = {rhymes: 1, sounds: 1, syl: 1};
-  function updateMenu() {
+  function setSel(i) {
+    if (sel >= 0 && menu.children[sel]) menu.children[sel].className = "";
+    sel = i;
+    if (sel >= 0 && menu.children[sel]) {
+      menu.children[sel].className = "sel";
+      menu.children[sel].scrollIntoView({block: "nearest"});
+    }
+  }
+  function openMenu(kind, items, initialSel) {
+    if (!items.length) return closeMenu();
+    mode = kind; shown = items; sel = initialSel;
+    menu.innerHTML = "";
+    shown.forEach(function (t, i) {
+      var d = document.createElement("div");
+      if (kind === "recent") {
+        d.textContent = t;
+      } else {
+        d.innerHTML = "<b></b> <small></small>";
+        d.firstChild.textContent = (t[2] === "q" ? "" : "@") + t[0];
+        d.lastChild.textContent = t[1];
+      }
+      if (i === sel) d.className = "sel";
+      d.addEventListener("mousedown", function (e) { e.preventDefault(); pick(i); });
+      menu.appendChild(d);
+    });
+    menu.style.left = box.offsetLeft + "px";
+    menu.style.top = (box.offsetTop + box.offsetHeight) + "px";
+    menu.style.minWidth = Math.min(box.offsetWidth, box.form.clientWidth) + "px";
+    menu.scrollTop = 0;
+    menu.hidden = false;
+  }
+  function showRecent(allIfUnchanged) {
+    var val = box.value.trim(), low = val.toLowerCase();
+    var matches = (!val || (allIfUnchanged && box.value === box.defaultValue))
+      ? recent
+      : recent.filter(function (r) {
+          return r.toLowerCase().indexOf(low) !== -1 && r !== box.value;
+        });
+    openMenu("recent", matches, -1);
+  }
+  var SOUNDS = {rhymes: 1, sounds: 1, syl: 1, syn: 1, opp: 1, kindof: 1, "in": 1};
+  function updateMenu(allRecent) {
     var before = box.value.slice(0, box.selectionStart);
     var m = /@([a-z0-9]*)((?::[a-z0-9]*)*)$/.exec(before);
-    if (!m) return closeMenu();
+    if (!m) return showRecent(allRecent);
+    var items;
     if (m[2]) {  // qualifiers: complete the last one
       var base = m[1], last = m[2].slice(m[2].lastIndexOf(":") + 1);
       if (SOUNDS[base] || last.length < 1) return closeMenu();
       at = m.index + 1 + m[1].length + m[2].lastIndexOf(":") + 1;
-      if (quals[last] === undefined) {
-        quals[last] = null;
-        fetch("/qualifiers.json?p=" + encodeURIComponent(last))
+      var key = base + ":" + last;
+      if (quals[key] === undefined) {
+        quals[key] = null;
+        fetch("/qualifiers.json?p=" + encodeURIComponent(last) + "&l=" + encodeURIComponent(base))
           .then(function (r) { return r.json(); })
-          .then(function (list) { quals[last] = list; updateMenu(); }, function () {});
+          .then(function (list) {
+            quals[key] = list;
+            if (document.activeElement === box) updateMenu(false);
+          }, function () {});
         return closeMenu();
       }
-      if (!quals[last]) return closeMenu();
-      shown = quals[last].map(function (q) {
-        return [q[0], q[1].toLocaleString() + " items", "q"];
+      if (!quals[key]) return closeMenu();
+      items = quals[key].map(function (q) {
+        return [q[0], q[2] || q[1].toLocaleString() + " items", "q"];
       });
     } else {
       if (tags === null) {
         tags = [];
         fetch("/tags.json").then(function (r) { return r.json(); })
-          .then(function (list) { tags = list; updateMenu(); }, function () {});
+          .then(function (list) {
+            tags = list;
+            if (document.activeElement === box) updateMenu(false);
+          }, function () {});
         return closeMenu();
       }
       at = m.index + 1;
-      shown = tags.filter(function (t) { return t[0].indexOf(m[1]) === 0; }).slice(0, 15);
-      if (shown.length === 1 && shown[0][0] === m[1]) return closeMenu();
+      items = tags.filter(function (t) { return t[0].indexOf(m[1]) === 0; }).slice(0, 15);
+      if (items.length === 1 && items[0][0] === m[1]) {
+        return allRecent ? showRecent(true) : closeMenu();
+      }
     }
-    if (!shown.length) return closeMenu();
-    sel = 0;
-    menu.innerHTML = "";
-    shown.forEach(function (t, i) {
-      var d = document.createElement("div");
-      d.innerHTML = "<b></b> <small></small>";
-      d.firstChild.textContent = (t[2] === "q" ? "" : "@") + t[0];
-      d.lastChild.textContent = t[1];
-      if (i === 0) d.className = "sel";
-      d.addEventListener("mousedown", function (e) { e.preventDefault(); pick(i); });
-      menu.appendChild(d);
-    });
-    menu.style.top = (box.offsetTop + box.offsetHeight) + "px";
-    menu.hidden = false;
-    box.removeAttribute("list");  // (the recent-searches popup would cover it)
+    openMenu("tag", items, 0);
   }
   function pick(i) {
+    if (mode === "recent") {
+      box.value = shown[i];
+      box.setSelectionRange(box.value.length, box.value.length);
+      closeMenu();
+      return;
+    }
     var name = shown[i][0], end = box.selectionStart;
     var rest = box.value.slice(end).replace(/^[a-z0-9]*:?/, "");
     box.value = box.value.slice(0, at) + name + rest;
     var caret = at + name.length;
     box.setSelectionRange(caret, caret);
     closeMenu();
-    if (name.slice(-1) === ":") updateMenu();
+    if (name.slice(-1) === ":") updateMenu(false);
   }
-  box.dataset.list = box.getAttribute("list") || "";
-  box.addEventListener("input", updateMenu);
-  box.addEventListener("click", updateMenu);
+  menu.addEventListener("mousedown", function (e) { e.preventDefault(); });
+  box.addEventListener("input", function () { updateMenu(false); });
+  box.addEventListener("click", function () { updateMenu(true); });
   box.addEventListener("blur", closeMenu);
   box.addEventListener("keydown", function (e) {
-    if (menu.hidden) return;
+    if (menu.hidden) {
+      if (e.key === "ArrowDown") {
+        updateMenu(true);
+        if (!menu.hidden) {
+          e.preventDefault();
+          if (sel < 0) setSel(0);
+        }
+      }
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      menu.children[sel].className = "";
-      sel = (sel + (e.key === "ArrowDown" ? 1 : shown.length - 1)) %% shown.length;
-      menu.children[sel].className = "sel";
-      menu.children[sel].scrollIntoView({block: "nearest"});
-    } else if (e.key === "Enter" || e.key === "Tab") {
+      var step = e.key === "ArrowDown" ? 1 : -1;
+      if (mode === "recent") {
+        var next = sel + step;
+        if (next < -1) next = shown.length - 1;
+        else if (next >= shown.length) next = -1;
+        setSel(next);
+      } else {
+        setSel((sel + (step > 0 ? 1 : shown.length - 1)) %% shown.length);
+      }
+    } else if ((e.key === "Enter" || e.key === "Tab") && sel >= 0) {
       e.preventDefault(); pick(sel);
     } else if (e.key === "Escape") {
-      closeMenu();
+      e.preventDefault(); closeMenu();
     }
   });
 
@@ -275,7 +332,11 @@ document.addEventListener("DOMContentLoaded", function () {
   infoBtn.id = "infobtn"; infoBtn.textContent = "?"; infoBtn.title = "what is this?";
   infoBtn.hidden = true; infoBox.id = "info"; infoBox.hidden = true;
   document.body.appendChild(infoBtn); document.body.appendChild(infoBox);
-  var infoFor = null;
+  var infoFor = null, hideBtn = 0;
+  function hideInfoBtnSoon() {
+    clearTimeout(hideBtn);
+    hideBtn = setTimeout(function () { infoBtn.hidden = true; }, 150);
+  }
   function place(el, r, below) {  // (el must be showing, to measure it)
     var b = r.getBoundingClientRect();
     var left = below ? b.left : b.right + 2;
@@ -287,9 +348,20 @@ document.addEventListener("DOMContentLoaded", function () {
   results.addEventListener("mouseover", function (e) {
     var r = e.target.closest(".r");
     if (!r) return;
+    clearTimeout(hideBtn);
     infoFor = r; infoBtn.hidden = false; place(infoBtn, r, false);
   });
-  results.addEventListener("scroll", function () { infoBtn.hidden = true; });
+  results.addEventListener("mouseout", function (e) {
+    var r = e.target.closest(".r");
+    if (!r || (e.relatedTarget && (r.contains(e.relatedTarget) || infoBtn.contains(e.relatedTarget)))) return;
+    hideInfoBtnSoon();
+  });
+  infoBtn.addEventListener("mouseenter", function () { clearTimeout(hideBtn); });
+  infoBtn.addEventListener("mouseleave", function (e) {
+    if (e.relatedTarget && infoFor && infoFor.contains(e.relatedTarget)) return;
+    hideInfoBtnSoon();
+  });
+  results.addEventListener("scroll", function () { clearTimeout(hideBtn); infoBtn.hidden = true; });
   function showInfo(r) {
     infoBox.innerHTML = "<small>looking up&hellip;</small>";
     infoBox.hidden = false; place(infoBox, r, true);
@@ -388,11 +460,10 @@ document.addEventListener("DOMContentLoaded", function () {
 """
 
 FORM = """<form action="/" method="get">
-<input type="search" name="q" value="%(query)s" size="45" list="recent"
+<input type="search" name="q" value="%(query)s" size="45"
  autocomplete="off" autocorrect="off" autocapitalize="off"
  spellcheck="false"%(autofocus)s>
 <input type="submit" value="Go">
-<datalist id="recent"></datalist>
 <div id="tags" hidden></div>
 </form>
 """
@@ -477,8 +548,10 @@ SYNTAX = [
   ("7:expr, 5-7:expr", "length in letters (also 7-: and -7:)"),
   ("/triangle, expr/letters", "anagram; expr made only from these letters"),
   ("@noun, @film", "one entry of a word list (<a href=/#lists>which lists</a>)"),
-  ("@actor:american:male", "a list narrowed by qualifiers "
-   "(<a href=usage.html#syntax_lists>details</a>)"),
+  ("@actor:american:male, @noun:slang", "a list narrowed by qualifiers or "
+   "another list (<a href=usage.html#syntax_lists>details</a>)"),
+  ("@syn:happy, @opp:big, @kindof:dog", "synonyms, opposites, kinds of a thing"),
+  ("@in:swindontown", "hidden words: any run of the text's letters (\"on tow\")"),
   ("@film^100, <@@film>", "the 100 best known; an anagram of an entry's letters"),
   ("_ (underscore)", "alphanumeric, not space: [a-z0-9]"),
   ("# (number sign)", "digit: [0-9]"),
@@ -508,6 +581,13 @@ LIST_INFO = [
     ("initialism", "initialisms"), ("acronym", "acronyms"), ("slang", "slang"),
     ("informal", "informal"), ("archaic", "archaic"), ("obsolete", "obsolete"),
     ("british", "British English"), ("american", "American English"),
+    ("vulgar", "vulgar"), ("dated", "dated"), ("literary", "literary"),
+  ]),
+  ("Living things (Wiktionary, and Wikidata's tree of life by English name)", [
+    ("animal", "animals"), ("mammal", "mammals"), ("bird", "birds"), ("fish", "fish"),
+    ("reptile", "reptiles"), ("amphibian", "amphibians"), ("insect", "insects"),
+    ("spider", "spiders"), ("dinosaur", "dinosaurs"), ("plant", "plants"),
+    ("tree", "trees"), ("flower", "flowers"), ("fungus", "fungi"),
   ]),
   ("Short exact lists", [
     ("month", "months"), ("day", "days of the week"), ("planet", "the eight planets"),
@@ -543,6 +623,14 @@ LIST_INFO = [
     ("pope", "popes"), ("monarch", "monarchs"), ("romanemperor", "Roman emperors"),
     ("pharaoh", "pharaohs"),
   ]),
+  ("Codes (from Wikidata)", [
+    ("elementsymbol", "element symbols"), ("countrycode", "ISO country codes (FR)"),
+    ("countrycode3", "3-letter ones (FRA)"), ("ioccode", "Olympic country codes"),
+    ("usstatecode", "US state codes"), ("airportcode", "IATA airport codes"),
+    ("icaocode", "ICAO airport codes"), ("airlinecode", "airline codes"),
+    ("currencycode", "currency codes"), ("ticker", "stock tickers"),
+    ("languagecode", "ISO language codes (en)"), ("languagecode3", "3-letter ones (eng)"),
+  ]),
 ]
 
 EDITIONS = [
@@ -566,6 +654,12 @@ SOUND_TAGS = [
   ("sounds:", "words that sound the same: @sounds:knight"),
   ("syl:", "words with this many syllables: @syl:3"),
 ]
+# Lists made on the fly from the thesaurus (thesaurus.tsv).
+THESAURUS_TAGS = [
+  ("syn:", "synonyms of a word: @syn:happy"),
+  ("opp:", "opposites (antonyms) of a word: @opp:happy"),
+  ("kindof:", "kinds of a thing: @kindof:dog"),
+]
 
 
 _tags_cache = [None, None]
@@ -585,6 +679,9 @@ def tag_list():
   tags = [[n, d] for _, entries in LIST_INFO for n, d in entries if n in names]
   if any(os.path.exists(os.path.join(lists_dir, f)) for f in ("pron.dict", "pron.txt")):
     tags += [list(t) for t in SOUND_TAGS]
+  if os.path.exists(os.path.join(lists_dir, "thesaurus.tsv")):
+    tags += [list(t) for t in THESAURUS_TAGS]
+  tags.append(["in:", "words hidden in a text: @in:swindontown"])
   done = {t[0] for t in tags}
   extra = []
   try:
@@ -597,7 +694,7 @@ def tag_list():
   except OSError:
     pass
   tags += [[n, d] for _, n, d in sorted(extra)]
-  tags += [[n, "Wiktionary topic"] for n in sorted(names - done)]
+  tags += [[n, "Wiktionary topic"] for n in sorted(names - done - sublist_names())]
   _tags_cache[0], _tags_cache[1] = stamp, tags
   return tags
 
@@ -665,12 +762,49 @@ def sorted_tsv(name):
   return _tsv_cache[path]
 
 
-def qualifier_suggestions(prefix):
-  tsv = sorted_tsv("qualifiers.tsv")
-  if tsv is None or not prefix.isalnum():
+def qualifier_suggestions(prefix, base=""):
+  # [word, items, description] for what can follow "@base:": the lists under
+  # base (@bird:birdofprey, @noun:slang), then words for facts by how many
+  # items they cover.
+  if not prefix.isalnum() or not prefix.isascii():
     return []
-  found = [(int(f[1]), f[0]) for f in tsv.prefixed(prefix, 2000) if len(f) > 1]
-  return [[w, n] for n, w in sorted(found, reverse=True)[:15]]
+  out = []
+  subs = sorted_tsv("sublists.tsv")
+  if subs is not None and base.isalnum() and base.isascii():
+    names = available_lists()
+    out = [[f[1], 0, "list"] for f in subs.lines(base, 5000)
+           if len(f) > 1 and f[1].startswith(prefix) and f[1] in names][:10]
+  tsv = sorted_tsv("qualifiers.tsv")
+  if tsv is not None:
+    taken = {o[0] for o in out}
+    # (Read far: by the alphabet "ascomycota" and thousands more come before
+    # "asia", and the suggestions are the ones with the most items.)
+    found = [(int(f[1]), f[0]) for f in tsv.prefixed(prefix, 50000)
+             if len(f) > 1 and f[0] not in taken]
+    out += [[w, n] for n, w in sorted(found, reverse=True)[:15 - len(out)]]
+  return out
+
+
+_sublists_cache = [None, set()]
+
+
+def sublist_names():
+  # Lists folded into another (@birdofprey into @bird; see make-lists.py):
+  # not offered on their own after "@", but as qualifiers of the list above.
+  path = os.path.join(Handler.config.lists_dir, "sublists.tsv")
+  try:
+    stamp = os.stat(path).st_mtime
+  except OSError:
+    return set()
+  if _sublists_cache[0] != stamp:
+    folded = set()
+    with open(path, encoding="utf-8") as f:
+      for line in f:
+        fields = line.rstrip("\n").split("\t")
+        if len(fields) > 2 and fields[2] == "1":
+          folded.add(fields[1])
+    _sublists_cache[0], _sublists_cache[1] = stamp, folded
+  return _sublists_cache[1]
 
 
 def explain(query, text):
@@ -800,7 +934,10 @@ def lists_section():
                "<em>@</em> and a few letters in the search box to find them. "
                "Categories of things take qualifiers: <a href=\"/?q=%s\">"
                "@actor:american:male</a>, <em>@pokemon:grass</em>, "
-               "<em>@film:1990s</em> (<a href=usage.html#syntax_lists>more</a>).</p>\n"
+               "<em>@film:1990s</em>, <em>@country:asia</em>, <em>@bird:corvid</em>; "
+               "and any list can be cut down to the entries of another, as in "
+               "<em>@noun:slang</em> or <em>@bird:birdofprey</em> "
+               "(<a href=usage.html#syntax_lists>more</a>).</p>\n"
                % ("{:,}".format(len(names)), urllib.parse.quote('"@actor:american:male"')))
   return "".join(out)
 
@@ -998,7 +1135,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
       if url.path == "/tags.json":
         data = tag_list()
       elif url.path == "/qualifiers.json":
-        data = qualifier_suggestions(params.get("p", [""])[0])
+        data = qualifier_suggestions(params.get("p", [""])[0], params.get("l", [""])[0])
       else:
         data = info(params.get("t", [""])[0][:300], params.get("q", [""])[0][:1000])
       return self.send_text(json.dumps(data), content_type="application/json")
