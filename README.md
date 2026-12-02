@@ -289,7 +289,9 @@ index (or in `$NUTRIMATIC_LISTS`). To build the standard lists:
    number of Wikipedias alone.
 
    `itemdb.bin` is what qualified lists are made from, `thesaurus.tsv` is
-   for `@syn:`, `@ant:` and `@kindof:`, `lookup*.tsv` and `categories.tsv`
+   for `@syn:`, `@opp:`, `@kindof:` and `@abbr:` (Wiktionary's abbreviations
+   and the setters' ones in `source/cryptic-abbreviations.txt`, which
+   make-lists.py reads by itself), `lookup*.tsv` and `categories.tsv`
    are for the web page (what a result is, and the list suggestions), and
    `qualifiers.tsv` and `sublists.tsv` (the lists under each, as in
    `@bird:birdofprey`) are for suggesting qualifiers. Any list

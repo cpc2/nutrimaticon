@@ -333,6 +333,58 @@ int main(int argc, char *argv[]) {
       "spring ",
       "string ");
 
+  // Containers (A%B: B inside A, not at either end) and deletions (A\B).
+  TestIndex(
+      "\"sped%top\" ",
+      "stopped ",
+      "topsped ");
+
+  TestIndex(
+      "\"sped%top\" ",
+      "stopped ",
+      "spedtop ");
+
+  TestIndex(
+      "\"(cat|dog)%(o|u)\" ",
+      "coat ",
+      "cato ");
+
+  TestIndex(  // unquoted: spaces can go anywhere, as usual
+      "sped%top ",
+      "stop ped ",
+      "sped ");
+
+  TestIndex(
+      "\"brain\\b\" ",
+      "rain ",
+      "brain ");
+
+  TestIndex(  // anywhere: the start, the middle or the end
+      "\"brain\\(b|i|n)\"&_{4} ",
+      "bran ",
+      "bain ");
+
+  TestIndex(
+      "\"cart\\_\" ",
+      "car ",
+      "ca ");
+
+  TestIndex(  // with a length: 3:(the result), and a longer deletion
+      "3:\"planet\\(an|lan)\" ",
+      "pet ",
+      "plet ");
+
+  TestIndex(  // nested: "stopped" without "pp"
+      "\"(sped%top)\\pp\" ",
+      "stoed ",
+      "stopped ");
+
+  TestParseFails("{X:_+}%a");
+  TestParseFails("a%{X:_+}");
+  TestParseFails("\"=ab=\"\\a");
+  TestParseFails("abc%");
+  TestParseFails("\\abc");
+
   TestIndex(  // not
       "!_*s&_{4} ",
       "cart ",

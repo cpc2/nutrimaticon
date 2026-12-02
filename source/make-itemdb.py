@@ -274,6 +274,8 @@ def country_name(label, alias):
 # (nicknames like "Austrian Oak", birth names, "Saint Martin" for Martin of
 # Tours, other spellings) are only in @NAME:aka and @aka.
 HUMAN = "Q5"
+# (Pokémon too: their other names are mostly the Japanese ones, "Gangar".)
+PERSONAL_CATS = {"character", "pokemon", "pokemonspecies"}
 NAME_TITLES = set("""
     the sir dame lord lady saint st san santa sankt king queen pope prince
     princess emperor empress duke duchess count countess baron baroness dr mr
@@ -778,7 +780,7 @@ def main():
                 listed = names[:1] + [n for n in names[1:] if country_name(names[0], n)]
                 aka = [n for n in names[1:] if n not in listed]
             else:
-                personal = HUMAN in facts.get("P31", ()) or "character" in cats
+                personal = HUMAN in facts.get("P31", ()) or bool(cats & PERSONAL_CATS)
                 listed = names[:1] + [
                     n for n in names[1:] if (" " in n or n.lower() not in common) and
                     (not personal or same_name(names[0], n))]

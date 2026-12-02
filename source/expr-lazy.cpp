@@ -46,7 +46,24 @@ enum Kind : unsigned char {
   K_GCAP,   // capturing group kids[0]: inner a, then the rest b (see Cat)
   K_GLIT,   // the rest of captured text a (see texts), from position b
             // (backwards from its end if set is 1)
+  K_INS,    // container: the rest of outer a with a string of b inside it,
+            // which can start here if set is 1 (see Ins)
+  K_DEL,    // deletion: the rest of outer a with a string of b taken out
+            // further on, or any of kids, a's states with one taken out
+            // here (see Del)
 };
+
+// Containers (A%B) and deletions (A\B), for cryptic wordplay. A%B matches
+// x y z where A matches x z and B matches y, with x and z each having a
+// letter: "stopped" is "sped" around "top". The state is the rest of A,
+// and once A has read a letter, B can start: deriving by c gives the rest
+// of B (B derived by c) followed by the rest of A, which must still have a
+// letter. A\B matches x z where A matches x y z and B matches y (with a
+// letter): "rain" is "brain" without "b". Taking y out "here" means going
+// on from A's state after y, so each deletion state carries those states
+// (found by reading A and B together until B ends); after one is taken,
+// the match is the rest of A as it is. Neither can have groups or pattern
+// words in it.
 
 // Groups ({X:pattern} and {X}) are strings captured once and repeated.
 // Every occurrence of a group matches the same string, which the group's
@@ -388,6 +405,7 @@ class LazyExprEngine {
     space = Set(uint64_t(1) << SlotOf(' '));
     space_star = Star(space);
     all_star = Star(Set(ALL_SLOTS));
+    some_letter = Cat(all_star, Cat(Set(NONSPACE), all_star));
   }
 
   std::vector<Node> nodes;
@@ -398,6 +416,7 @@ class LazyExprEngine {
   size_t live_nodes = 0;  // terms created by liveness checks
   int64_t live_checks = 0, live_giveups = 0;
   Id space, space_star, all_star;
+  Id some_letter;  // any string with a letter or digit in it
 
   //
   // Hash-consed constructors with algebraic simplification. Keeping terms
@@ -424,6 +443,11 @@ class LazyExprEngine {
       case K_DICT: n.nullable = WordList::terminal(n.set); break;
       case K_GREF: n.nullable = false; break;  // (groups aren't empty)
       case K_GLIT: n.nullable = false; break;
+      case K_INS: n.nullable = false; break;  // (b and the rest have letters)
+      case K_DEL:
+        n.nullable = false;
+        for (Id k : n.kids) n.nullable = n.nullable || nodes[k].nullable;
+        break;
       case K_GCAP:
         // (With the capture ended, the other occurrences are non-empty text,
         // as they were non-empty groups, so the rest is nullable as it is.)
@@ -462,6 +486,10 @@ class LazyExprEngine {
       n.has_group = true;
     } else if (n.kind == K_GLIT) {
       // (nothing)
+    } else if (n.kind == K_INS || n.kind == K_DEL) {
+      // (Like K_AND, these can match nothing when their parts match
+      // something. Their parts have no variables or groups.)
+      n.has_and = true;
     } else if (n.kind == K_CAT || n.kind == K_STAR || n.kind == K_EXCL ||
         n.kind == K_NOT || n.kind == K_HAM) {
       n.has_and = nodes[n.a].has_and || (n.b >= 0 && nodes[n.b].has_and);
@@ -498,6 +526,11 @@ class LazyExprEngine {
       case K_DICT: n.first = n.set & ALL_SLOTS; break;
       case K_GREF: n.first = ALL_SLOTS; break;  // (may be parsed before {X:...})
       case K_GLIT: n.first = uint64_t(1) << LitAt(n.a, n.b, n.set); break;
+      case K_INS: n.first = nodes[n.a].first | (n.set ? nodes[n.b].first : 0); break;
+      case K_DEL:
+        n.first = nodes[n.a].first;
+        for (Id k : n.kids) n.first |= nodes[k].first;
+        break;
       case K_GCAP:
         // (The rest's own first characters, or any for a group in it.)
         n.first = nodes[n.a].first | (nodes[n.a].nullable ? nodes[n.b].first : 0);
@@ -1118,7 +1151,7 @@ class LazyExprEngine {
     const size_t colon = name.find(':');
     if (colon == std::string::npos) return -1;
     const std::string kind = name.substr(0, colon), arg = name.substr(colon + 1);
-    if (kind != "syn" && kind != "opp" && kind != "kindof") return -1;
+    if (kind != "syn" && kind != "opp" && kind != "kindof" && kind != "abbr") return -1;
     if (arg.find_first_of(":^") != std::string::npos) {
       error = "@" + kind + ": takes one word (without spaces), as in @" + kind + ":happy";
       return -2;
@@ -1144,9 +1177,10 @@ class LazyExprEngine {
       }
     }
     if (found.empty()) {
-      error = std::string(kind == "syn"   ? "no synonyms"
-                          : kind == "opp" ? "no antonyms"
-                                          : "no kinds") +
+      error = std::string(kind == "syn"    ? "no synonyms"
+                          : kind == "opp"  ? "no antonyms"
+                          : kind == "abbr" ? "no abbreviations"
+                                           : "no kinds") +
               " of \"" + arg + "\" known (try another form of the word)";
       return -2;
     }
@@ -1632,6 +1666,76 @@ class LazyExprEngine {
     return Intern(n);
   }
 
+  // A container (see K_INS): the rest of outer, with a string of inner
+  // inside it, which can start here if `open` (outer has read a letter).
+  Id Ins(Id outer, Id inner, bool open) {
+    if (outer == EMPTY || outer == EPS || inner == EMPTY || inner == EPS) return EMPTY;
+    Node n = {};
+    n.kind = K_INS;
+    n.a = outer;
+    n.b = inner;
+    n.set = open ? 1 : 0;
+    return Intern(n);
+  }
+
+  // A deletion (see K_DEL): the rest of outer with a string of cut taken
+  // out, here or further on.
+  std::unordered_map<int64_t, Id> del_memo;
+  int64_t skip_giveups = 0;  // deletions that stopped looking (see Skips)
+
+  Id Del(Id outer, Id cut) {
+    if (outer == EMPTY || cut == EMPTY) return EMPTY;
+    const int64_t key = int64_t(outer) << 32 | uint32_t(cut);
+    auto found = del_memo.find(key);
+    if (found != del_memo.end()) return found->second;
+    std::vector<Id> after = Skips(outer, cut);
+    Node n = {};
+    n.kind = K_DEL;
+    n.a = outer;
+    n.b = cut;
+    n.kids.swap(after);
+    const Id out = Intern(n);
+    del_memo[key] = out;
+    return out;
+  }
+
+  // The states outer goes to by reading a string of cut (with a letter in
+  // it): reading both together until cut can end. (Gives up after a while,
+  // for cuts that match nearly anything: _+ is any stretch of anything.)
+  std::vector<Id> Skips(Id outer, Id cut) {
+    static const int64_t kSkipBudget = 200000;
+    std::vector<Id> out;
+    std::vector<std::pair<Id, Id>> stack = {{outer, cut}};
+    std::unordered_map<int64_t, bool> seen;
+    int64_t work = 0;
+    while (!stack.empty()) {
+      const Id x = stack.back().first, y = stack.back().second;
+      stack.pop_back();
+      const uint64_t both = nodes[x].first & nodes[y].first;
+      for (uint64_t rem = both; rem != 0; rem &= rem - 1) {
+        const int slot = __builtin_ctzll(rem);
+        const Id x2 = Derive(x, slot);
+        if (x2 == EMPTY) continue;
+        const Id y2 = Derive(y, slot);
+        if (y2 == EMPTY) continue;
+        // (A cut of only spaces isn't one: cut's own spaces are optional
+        // around its letters, so it can only end after one.)
+        if (nodes[y2].nullable) out.push_back(x2);
+        const int64_t key = int64_t(x2) << 32 | uint32_t(y2);
+        if (!seen.emplace(key, true).second) continue;
+        if (++work > kSkipBudget) {
+          ++skip_giveups;
+          stack.clear();
+          break;
+        }
+        stack.emplace_back(x2, y2);
+      }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+  }
+
   Id And(std::vector<Id> const& in) {
     std::vector<Id> flat;
     bool has_eps = false;
@@ -1841,6 +1945,18 @@ class LazyExprEngine {
       case K_HAM:
         out = Ham(Reverse(nodes[n].a));
         break;
+      case K_INS: {
+        // (Only parsed patterns get reversed: the inner one can't have
+        // started yet.)
+        const Id a = nodes[n].a, b = nodes[n].b;
+        out = Ins(Reverse(a), Reverse(b), false);
+        break;
+      }
+      case K_DEL: {
+        const Id a = nodes[n].a, b = nodes[n].b;
+        out = Del(Reverse(a), Reverse(b));
+        break;
+      }
       case K_GREF: {
         const int g = ReversedGroup(nodes[n].a);
         if (group_expr[g] < 0 && group_expr[nodes[n].a] >= 0)
@@ -1904,6 +2020,12 @@ class LazyExprEngine {
       case K_EMPTY: out = kNever; break;
       case K_EPS: case K_STAR: case K_NOT: out = 0; break;
       case K_HAM: out = MinLetters(node.a, memo); break;
+      case K_INS: {
+        const Id a = node.a, b = node.b;
+        out = std::min(kNever, MinLetters(a, memo) + MinLetters(b, memo));
+        break;
+      }
+      case K_DEL: out = 0; break;  // (a lower bound)
       case K_DICT: out = WordList::terminal(node.set) ? 0 : 1; break;
       case K_GREF:
         out = std::max(1, group_expr[node.a] >= 0 ? MinLetters(group_expr[node.a], memo) : 1);
@@ -2287,6 +2409,27 @@ class LazyExprEngine {
           out = Dict(nodes[n].a, lists[nodes[n].a]->child(nodes[n].b, slot));
         break;
 
+      case K_INS: {
+        // Either the outer string goes on, or the inner one starts here
+        // and the outer one's rest (with a letter) comes after it.
+        const Id outer = nodes[n].a, inner = nodes[n].b;
+        const bool open = nodes[n].set != 0;
+        out = Ins(Derive(outer, slot), inner, open || ((NONSPACE >> slot) & 1));
+        if (open) out = Or(out, Cat(Derive(inner, slot), And(outer, some_letter)));
+        break;
+      }
+
+      case K_DEL: {
+        // Either the cut is further on, or it was here and this is the
+        // first character after it.
+        const Id outer = nodes[n].a, cut = nodes[n].b;
+        const std::vector<Id> after = nodes[n].kids;
+        std::vector<Id> terms = {Del(Derive(outer, slot), cut)};
+        for (Id k : after) terms.push_back(Derive(k, slot));
+        out = Or(terms);
+        break;
+      }
+
       case K_HAM: {
         // Either this character is right and the change comes later, or
         // it's the changed one: a different letter or digit was meant.
@@ -2554,6 +2697,27 @@ class LazyExprEngine {
         for (Id& part : parts) part = Or(EPS, part);
         *out = And(*out, Cat(space_star, NewPerm(parts, loose, true)));
       }
+    }
+
+    // A container or deletion: "A%B", B inside A, or "A\B", A with B taken
+    // out (B is a sequence like this one, with prefixes of its own; the
+    // prefixes before A apply to the result).
+    if (*p == '%' || *p == '\\') {
+      const char op = *p;
+      Id inner = EMPTY;
+      const char* n = ParseFactor(p + 1, &inner, quoted);
+      if (n == NULL) return NULL;
+      for (Id part : {*out, inner}) {
+        if (nodes[part].has_var || nodes[part].has_group) {
+          error = std::string("A") + op + "B (a " +
+                  (op == '%' ? "container" : "deletion") +
+                  ") can't have groups or pattern words in it";
+          return NULL;
+        }
+      }
+      if (*out == EPS || inner == EPS) return NULL;
+      *out = (op == '%') ? Ins(*out, inner, false) : Del(*out, inner);
+      p = n;
     }
 
     negations -= nots;
@@ -3237,8 +3401,9 @@ long long LazyExprFilter::LivenessGiveups() const {
 
 void LazyExprFilter::PrintStats(FILE* fp) const {
   fprintf(fp, "lazy expr: %zu terms, %zu derivatives, "
-              "%lld liveness checks (%lld gave up, %lld work)\n",
+              "%lld liveness checks (%lld gave up, %lld work), "
+              "%lld deletions cut short\n",
           engine->nodes.size(), (size_t) engine->trans.size(),
           (long long) engine->live_checks, (long long) engine->live_giveups,
-          (long long) engine->live_work);
+          (long long) engine->live_work, (long long) engine->skip_giveups);
 }

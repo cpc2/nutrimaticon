@@ -1,0 +1,418 @@
+# Abbreviations that cryptic crossword setters use, for @abbr: (on top of
+# Wiktionary's): "word<TAB>abbreviations, separated by spaces". Words are
+# as they appear in clues; make-lists.py normalizes them (and takes away
+# the spaces in the word, so @abbr:royalnavy). Lines starting with "#"
+# are comments. Only abbreviations and the letters and short words setters
+# use for a word, not synonyms (those are @syn:).
+#
+# People
+doctor	dr mo md gp mb doc
+physician	dr mo md gp
+medic	dr mo md gp
+sailor	ab tar os rn
+seaman	ab os
+able seaman	ab
+ordinary seaman	os
+soldier	gi para
+soldiers	or
+other ranks	or
+engineers	re
+gunners	ra
+artillery	ra
+army	ta
+territorial army	ta
+volunteers	ta
+officer	co lt nco
+lieutenant	lt
+general	gen
+colonel	col
+sergeant	sgt
+policeman	pc
+detective	di pi tec
+detectives	cid
+politician	mp
+member	mp
+priest	eli rev fr
+clergyman	rev
+reverend	rev
+minister	rev
+saint	st s
+saints	ss
+student	l
+learner	l
+learner driver	l
+novice	l
+pupil	l
+king	k r rex er gr cr
+queen	q r er hm
+monarch	r er
+ruler	r er
+royal	r
+prince	p
+princess	di
+graduate	ba ma
+teacher	sir
+union	tu
+trade union	tu
+nurse	rn en
+editor	ed
+journalist	ed
+jack	j
+knight	k n sir
+husband	h
+wife	w
+son	s
+daughter	d
+fellow	f
+gentleman	gent
+mother	ma
+father	fr pa
+brother	br bro
+sister	sr sis
+royal academician	ra
+academician	ra
+artist	ra
+# Directions, sizes, units
+about	c ca re
+around	c ca
+roughly	c ca
+approximately	c ca
+concerning	re
+regarding	re
+on	re
+north	n
+south	s
+east	e
+west	w
+northeast	ne
+northwest	nw
+southeast	se
+southwest	sw
+direction	n s e w
+point	n s e w
+quarter	n s e w
+left	l
+right	r rt
+port	l
+starboard	r
+large	l lg
+big	l
+small	s
+little	l
+medium	m
+extra	x
+hot	h
+cold	c
+time	t
+times	x
+hour	h hr
+hours	hrs
+minute	m min
+second	s sec mo
+moment	mo
+day	d
+month	m mo
+year	y yr
+yard	y yd
+foot	ft
+feet	ft
+inch	in
+mile	m mi
+miles	m
+pound	l lb
+pounds	l lbs
+money	l p d
+penny	d p
+pence	p
+ounce	oz
+gram	g
+kilogram	kg
+kilometre	km
+metre	m
+litre	l
+number	n no
+numbers	nos
+one	i a
+two	ii
+three	iii
+four	iv
+five	v
+six	vi
+seven	vii
+eight	viii
+nine	ix
+ten	x
+eleven	xi
+twelve	xii
+fifty	l
+hundred	c
+five hundred	d
+thousand	m k g
+grand	g k
+million	m
+nothing	o
+zero	o
+nil	o
+love	o
+duck	o
+ring	o
+circle	o
+egg	o
+round	o
+hole	o
+kiss	x
+cross	x
+vote	x
+unknown	x y z
+variable	x y z
+dollar	s
+dollars	s
+cent	c
+cents	c
+euro	e
+yen	y
+# Music
+note	a b c d e f g do re mi fa so sol la ti te
+key	a b c d e f g
+quiet	p sh
+softly	p
+soft	p
+piano	p
+loud	f
+loudly	f
+forte	f
+very loud	ff
+very quiet	pp
+# Chemistry and science
+gold	au or
+silver	ag
+iron	fe
+copper	cu
+lead	pb
+tin	sn
+carbon	c
+oxygen	o
+hydrogen	h
+nitrogen	n
+sulphur	s
+sulfur	s
+potassium	k
+sodium	na
+helium	he
+neon	ne
+zinc	zn
+mercury	hg
+uranium	u
+water	h2o aq
+energy	e
+power	p
+force	f
+resistance	r ohm
+current	i ac dc
+speed	v mph
+acceleration	g
+gravity	g
+temperature	t
+heat	h
+volume	v vol
+# Places
+america	us usa am
+american	am us
+united states	us usa
+britain	gb uk
+british	br
+english	e eng
+england	e eng
+french	f fr
+france	f fr
+german	g ger
+germany	d g ger
+italian	i it
+italy	i it
+spanish	s sp
+spain	e s sp
+european	e eu
+europe	e eu
+irish	ir
+ireland	irl
+scottish	sc
+new york	ny
+city	ec
+church	ch ce
+church of england	ce
+river	r
+lake	l
+loch	l
+island	i is
+islands	is
+road	rd
+street	st
+avenue	av ave
+way	rd st
+mountain	mt
+mount	mt
+height	h ht
+railway	rly ry br
+railroad	rr
+line	l ry
+lines	ry ll
+motorway	m mi
+square	sq
+hospital	h
+navy	rn
+royal navy	rn
+air force	raf
+royal air force	raf
+# Little words
+article	a an the
+indefinite article	a an
+definite article	the
+the french	le la les
+the german	der die das
+the spanish	el la los las
+the italian	il la
+a french	un une
+a german	ein eine
+of french	de du des
+and french	et
+water french	eau
+yes french	oui
+yes german	ja
+me	i
+myself	i
+i	one
+you	u
+first	a i
+first class	a ai
+excellent	a ai ace
+top	a ai
+first rate	ai
+good	g
+very good	vg
+bad	b
+and	n
+with	w
+without	wo
+for	pro
+against	v con anti
+versus	v
+not	n
+no	n
+yes	ay aye
+okay	ok
+fine	f ok
+that is	ie
+for example	eg
+say	eg
+namely	viz sc
+note well	nb
+see	v lo
+look	lo
+behold	lo
+eye	i
+the same	do
+ditto	do
+it	sa it
+sex appeal	sa
+appeal	sa
+it is	tis
+fashionable	in
+trendy	in
+popular	in
+at home	in
+home	in
+inside	in
+in fashion	in
+debt	iou
+account	ac
+accounts	accs
+bill	ac
+credit	cr
+debit	dr
+answer	a ans
+question	q
+page	p
+pages	pp
+paragraph	para
+chapter	ch c
+book	b vol
+books	ot nt
+bible	av
+old testament	ot
+new testament	nt
+copy	cc
+magazine	mag
+public house	ph pub
+pub	ph
+postscript	ps
+afterthought	ps
+power station	ps
+right hand	rh
+left hand	lh
+# Sport and games
+caught	c ct
+bowled	b
+run	r
+runs	r
+over	o
+overs	o
+wicket	w
+wide	w
+maiden	m
+side	xi on off leg
+leg	on
+team	xi
+eleven	xi
+football association	fa
+rugby	ru rl
+rugby union	ru
+games	pe pt
+exercise	pe pt
+physical education	pe
+physical training	pt
+tee	t
+spade	s
+spades	s
+heart	h
+hearts	h
+diamond	d
+diamonds	d
+club	c
+clubs	c
+bridge players	n s e w
+partners	ns ew
+ace	a i one
+horse	gg
+small horse	gg
+# Times
+morning	am
+afternoon	pm
+evening	pm
+night	n
+noon	n
+midday	n
+sunday	s sun
+monday	m mon
+tuesday	tu tue tues
+wednesday	w wed
+thursday	th thur thurs
+friday	f fri
+saturday	sa sat
+january	jan
+february	feb
+march	mar
+april	apr
+june	jun
+july	jul
+august	aug
+september	sep sept
+october	oct
+november	nov
+december	dec
+old	o
+former	ex
+formerly	ex
+once	ex
+new	n
+anno domini	ad
+in the year	ad

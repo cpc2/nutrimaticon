@@ -26,6 +26,7 @@
   <li><a href="#syntax_pattern">=Pattern Words=</a>
   <li><a href="#syntax_groups">{Groups}</a>
   <li><a href="#syntax_qat">Misprints, Not, Reversal, Lengths</a>
+  <li><a href="#syntax_wordplay">Containers and Deletions</a>
   <li><a href="#syntax_lists">@Word Lists</a>
   </ul>
 <li><a href="#examples">Examples from MSPH 12(3)</a>
@@ -319,6 +320,31 @@ negated or misprinted. A misprint of a very loose pattern (such as an
 anagram of wildcards) has to consider every letter in every position, so it
 can run out of time or memory; misprints of mostly-known words are fast.</p>
 
+<h4><a name="syntax_wordplay">Containers and Deletions</a></h4>
+
+<p>Two operators for cryptic crossword wordplay. Like the prefixes above,
+they take a sequence (up to the next <tt>&amp;</tt>, <tt>|</tt> or
+<tt>)</tt>), so put parentheses around lists and alternatives:</p>
+
+<dl>
+<dt><i>A</i><tt>%</tt><i>B</i> - a <b>container</b>: <i>B</i> inside <i>A</i>,
+with some of <i>A</i> on each side. <tt>"sped%top"</tt> is "stopped", and
+<tt><a href="/?q=6%3A%22%28%40syn%3Afruit%29%25%28%40abbr%3Aking%29%22%26%40freq%5E30000">6:"(@syn:fruit)%(@abbr:king)"&amp;@freq^30000</a></tt>
+finds "preach", PE(R)ACH: a fruit around a king.
+<dt><i>A</i><tt>\</tt><i>B</i> - a <b>deletion</b>: <i>A</i> with <i>B</i>
+taken out, anywhere (the start, the middle or the end). <tt>"brain\b"</tt> is
+"rain", and
+<tt><a href="/?q=%22%28%40country%29%5C_%22%265-%3A%40freq%5E20000%26%21%40country">"(@country)\_"&amp;5-:@freq^20000&amp;!@country</a></tt>
+finds words that are a country without one letter: "german", "surname".
+</dl>
+
+<p>Prefixes before <i>A</i> apply to the result (<tt>6:</tt> above), and
+<i>B</i> can have prefixes of its own. They nest (<tt>(a%b)\c</tt>), and work
+with lists, anagrams and the rest, but not with groups or pattern words. A
+deletion of something very loose (<tt>_+</tt>, any stretch) from a big list
+has too many ways to go and may miss some; deleting a list's entries or a few
+letters is fast.</p>
+
 <h4><a name="syntax_lists">@Word Lists</a></h4>
 
 <p><tt><b>@</b><em>name</em></tt> matches one whole entry of a word list:
@@ -397,6 +423,13 @@ thesaurus and entries: <tt><a href="/?q=%40syn%3Ahappy">@syn:happy</a></tt>,
 <tt>@opp:big</tt>, <tt>@kindof:dog</tt> ("poodle", "beagle"...). Write the
 word without spaces (<tt>@syn:bigshot</tt>). Inflected words work too:
 <tt>@syn:eggs</tt> has "ova", <tt>@syn:parts</tt> "pieces".</p>
+
+<p><tt>@abbr:</tt><i>word</i> is the word's <b>abbreviations</b>: Wiktionary's,
+and the letters cryptic crossword setters use for it:
+<tt><a href="/?q=%40abbr%3Adoctor">@abbr:doctor</a></tt> is "dr", "mo", "md",
+"gp"..., <tt>@abbr:about</tt> "c", "ca", "re", <tt>@abbr:sailor</tt> "ab",
+"tar", "os", "rn", <tt>@abbr:royalnavy</tt> "rn". With the container and
+deletion operators below they build whole wordplay.</p>
 
 <p><tt>@in:</tt><i>text</i> is every run of two or more of the text's
 letters, for <b>hidden words</b>: in "some semester maybe",
@@ -690,6 +723,11 @@ its words.
 
 <p>Too many searches at once from one address get status 429 and
 <tt>{"error": ...}</tt>; so does a full queue. Bad parameters get 400.</p>
+
+<p>Send a <tt>User-Agent</tt> header naming your program: the site's
+bot protection turns away some libraries' default ones (Python's
+<tt>urllib</tt> gets 403 Forbidden). In Python:
+<tt>urllib.request.Request(url, headers={"User-Agent": "my-puzzle-tool/1.0"})</tt>.</p>
 
 <hr>
 <address>updated Jan 29, 2025 - egnor@ofb.net</address>

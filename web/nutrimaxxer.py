@@ -174,7 +174,7 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     openMenu("recent", matches, -1);
   }
-  var SOUNDS = {rhymes: 1, sounds: 1, syl: 1, syn: 1, opp: 1, kindof: 1, "in": 1};
+  var SOUNDS = {rhymes: 1, sounds: 1, syl: 1, syn: 1, opp: 1, kindof: 1, abbr: 1, "in": 1};
   function updateMenu(allRecent) {
     var before = box.value.slice(0, box.selectionStart);
     var m = /@([a-z0-9]*)((?::[a-z0-9]*)*)$/.exec(before);
@@ -563,6 +563,8 @@ SYNTAX = [
   ("`bonge, ?`bonge", "misprint: exactly / at most one letter wrong "
    "(<a href=usage.html#syntax_qat>Qat-style operators</a>)"),
   ("!expr, ~expr", "doesn't match expr; expr backwards"),
+  ("sped%top, brain\\b", "B inside A (\"stopped\"); A with B taken out (\"rain\") "
+   "(<a href=usage.html#syntax_wordplay>details</a>)"),
   ("7:expr, 5-7:expr", "length in letters (also 7-: and -7:)"),
   ("/triangle, expr/letters", "anagram; expr made only from these letters"),
   ("@noun, @film", "one entry of a word list (<a href=/#lists>which lists</a>)"),
@@ -570,6 +572,7 @@ SYNTAX = [
    "another list (<a href=usage.html#syntax_lists>details</a>)"),
   ("@actor:aka, @aka", "with nicknames and other names; only those names"),
   ("@syn:happy, @opp:big, @kindof:dog", "synonyms, opposites, kinds of a thing"),
+  ("@abbr:doctor", "abbreviations, with cryptic setters' (dr, mo, md, gp)"),
   ("@in:swindontown", "hidden words: any run of the text's letters (\"on tow\")"),
   ("@film^100, @freq^5000, <@@film>", "the 100 best known (things) or 5,000 most "
    "used (words); an anagram of an entry's letters"),
@@ -601,6 +604,8 @@ EXAMPLES = [
   ("\"{A:C+}i{B:C+} {A}a{B}\"", "zig zag"),
   ("\"@freq^20000\"&~\"@freq^20000\"&5-:_+", "words that are words backwards"),
   ("<@@country>&@freq^20000&!@country&5-:_+", "anagrams of countries"),
+  ("6:\"(@syn:fruit)%(@abbr:king)\"&@freq^30000", "a fruit around a king"),
+  ("\"(@country)\\_\"&5-:@freq^20000&!@country", "a country, less a letter"),
 ]
 
 # What the standard word lists are (make-lists.py); others are listed bare.
@@ -700,6 +705,7 @@ THESAURUS_TAGS = [
   ("syn:", "synonyms of a word: @syn:happy"),
   ("opp:", "opposites (antonyms) of a word: @opp:happy"),
   ("kindof:", "kinds of a thing: @kindof:dog"),
+  ("abbr:", "abbreviations, setters' too: @abbr:doctor (dr, mo, md, gp)"),
 ]
 
 

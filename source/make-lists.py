@@ -486,8 +486,9 @@ def load_wordfreq(path):
 
 
 class Relations:
-    """Synonyms, antonyms and kinds of things, for @syn:word, @opp:word and
-    @kindof:word (find-expr reads thesaurus.tsv from the list directory):
+    """Synonyms, antonyms, kinds of things and abbreviations, for @syn:word,
+    @opp:word, @kindof:word and @abbr:word (find-expr reads thesaurus.tsv
+    from the list directory):
     "relation:key<TAB>entry" lines, sorted (in C order), where key is the
     word normalized without spaces and entry is normalized. Synonyms and
     antonyms go both ways; a word's kinds are its hyponyms and the words
@@ -522,6 +523,39 @@ class Relations:
                     self.pairs.add((rel, a, b))
                 if back:
                     self.pairs.add((back, b, a))
+
+    # Senses that are a shorter form of another word or phrase, for
+    # @abbr:word ("ab" is an abbreviation of "about", "RN" of "Royal Navy").
+    SHORT_TAGS = {"abbreviation", "initialism", "acronym", "clipping", "contraction"}
+
+    def add_abbreviation(self, word, sense):
+        if not self.SHORT_TAGS.intersection(sense.get("tags") or ()):
+            return
+        a = itemdb.normalize(word)
+        for x in sense.get("alt_of") or sense.get("form_of") or ():
+            full = x.get("word") if isinstance(x, dict) else None
+            if not full or SYMBOLS.intersection(full):
+                continue
+            b = itemdb.normalize(full)
+            if a and b and len(a.replace(" ", "")) < len(b.replace(" ", "")):
+                self.pairs.add(("abbr", b, a))
+
+    def add_cryptic(self, path):
+        """Setters' abbreviations (cryptic-abbreviations.txt): "word<TAB>
+        abbreviations separated by spaces" lines."""
+        count = len(self.pairs)
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#") or "\t" not in line:
+                    continue
+                word, short = line.rstrip("\n").split("\t", 1)
+                b = itemdb.normalize(word)
+                for s in short.split():
+                    a = itemdb.normalize(s)
+                    if a and b:
+                        self.pairs.add(("abbr", b, a))
+        print("cryptic abbreviations: %d more relations" % (len(self.pairs) - count),
+              file=sys.stderr)
 
     def add_moby(self, path):
         """Synonyms from the Moby Thesaurus II (public domain, Grady Ward):
@@ -608,6 +642,7 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000, moby=None,
             relations.add_forms(word, entry)
             for sense in senses:
                 relations.add(word, sense)
+                relations.add_abbreviation(word, sense)
                 for g in sense.get("glosses") or []:
                     gloss = gloss or g
                 tags = sense.get("tags") or []
@@ -653,6 +688,9 @@ def wiktionary_lists(path, out, tree=None, counts=None, common=30000, moby=None,
     print("wiktionary: %d English entries" % entries, file=sys.stderr)
     if moby:
         relations.add_moby(moby)
+    cryptic = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cryptic-abbreviations.txt")
+    if os.path.exists(cryptic):
+        relations.add_cryptic(cryptic)
     relations.write(out)
     if tree:
         topics = roll_up(topics, tree, glosses)
