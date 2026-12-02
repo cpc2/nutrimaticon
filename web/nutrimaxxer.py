@@ -568,6 +568,7 @@ SYNTAX = [
   ("@noun, @film", "one entry of a word list (<a href=/#lists>which lists</a>)"),
   ("@actor:american:male, @noun:slang", "a list narrowed by qualifiers or "
    "another list (<a href=usage.html#syntax_lists>details</a>)"),
+  ("@actor:aka, @aka", "with nicknames and other names; only those names"),
   ("@syn:happy, @opp:big, @kindof:dog", "synonyms, opposites, kinds of a thing"),
   ("@in:swindontown", "hidden words: any run of the text's letters (\"on tow\")"),
   ("@film^100, @freq^5000, <@@film>", "the 100 best known (things) or 5,000 most "
@@ -586,6 +587,20 @@ EXAMPLES = [
   ("\"C*aC*eC*iC*oC*uC*yC*\"", "facetiously"),
   ("867-####", "for a good time call"),
   ("\"_ ___ ___ _*burger\"", "lol"),
+  ("\"(@elementsymbol)+ (@elementsymbol)+\"&\"___+ ___+\"&@painter^2000",
+   "painters spelled in chemical symbols"),
+  ("\"_+ @kindof:tree\"&@actor^5000", "actors named after trees"),
+  ("\"_+ {B:@bird^300}^2\"&@person^5000", "people named after birds (two per bird)"),
+  ("\"_+ (3-:@freq^5000)(3-:@freq^5000)\"&!\"_+ @freq^20000\"&@actor",
+   "actors whose surnames are two everyday words"),
+  ("@book:1950s&\"the _+ of the _+\"", "the ___ of the ___, 1950s books"),
+  ("@film:1990s^500&@film:2020s^500", "1990s films with a 2020s namesake"),
+  ("\"(@syn:friend)(@syn:expert)\"&@noun", "a cryptic charade"),
+  ("@noun:slang&@kindof:money", "slang for money"),
+  ("@opp:happy&@freq^5000", "not happy"),
+  ("\"{A:C+}i{B:C+} {A}a{B}\"", "zig zag"),
+  ("\"@freq^20000\"&~\"@freq^20000\"&5-:_+", "words that are words backwards"),
+  ("<@@country>&@freq^20000&!@country&5-:_+", "anagrams of countries"),
 ]
 
 # What the standard word lists are (make-lists.py); others are listed bare.
@@ -619,18 +634,21 @@ LIST_INFO = [
     ("romannumeral", "I to MMMCMXCIX"), ("chesspiece", "chess pieces"),
     ("majorarcana", "tarot major arcana"),
   ]),
-  ("Things (from Wikidata: names and aliases)", [
+  ("Things (from Wikidata)", [
     ("wikidata", "anything with a Wikidata item (and articles in 2+ Wikipedias)"),
     ("person", "people"), ("character", "fictional characters"),
     ("film", "films"), ("tvseries", "TV series"), ("book", "books and literary works"),
     ("album", "albums"), ("song", "songs and singles"), ("band", "bands"),
     ("videogame", "video games"), ("boardgame", "board games"),
-    ("painting", "paintings"), ("country", "countries"), ("city", "cities"),
+    ("painting", "paintings"), ("country", "countries of today"),
+    ("historicalcountry", "countries and states of the past"), ("city", "cities"),
     ("river", "rivers"), ("mountain", "mountains"), ("lake", "lakes"),
     ("island", "islands"), ("element", "chemical elements"),
     ("language", "languages"), ("company", "companies"), ("brand", "brands"),
     ("sportsteam", "sports teams"), ("deity", "deities"), ("food", "foods and dishes"),
     ("constellation", "constellations"),
+    ("aka", "the other names the lists leave out: nicknames, birth names, "
+     "other spellings (@person:aka is people with them)"),
   ]),
   ("People by occupation (from Wikidata)", [
     ("actor", "actors"), ("singer", "singers"), ("musician", "musicians"),

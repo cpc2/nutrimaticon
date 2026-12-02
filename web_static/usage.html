@@ -324,7 +324,7 @@ can run out of time or memory; misprints of mostly-known words are fast.</p>
 <p><tt><b>@</b><em>name</em></tt> matches one whole entry of a word list:
 a part of speech, such as <tt>@noun</tt> or <tt>@adj</tt> (from Wiktionary,
 with plurals and verb forms), or a kind of thing, such as <tt>@film</tt>,
-<tt>@country</tt> or <tt>@actor</tt> (names and aliases from Wikidata). The
+<tt>@country</tt> or <tt>@actor</tt> (names from Wikidata). The
 <a href="/#lists">home page</a> lists them all. For example,
 <tt><a href="/?q=%22%40adj%20%40noun%22%26%3Cdaredevil%3E">"@adj @noun"&amp;&lt;daredevil&gt;</a></tt>
 finds an adjective and a noun that anagram "daredevil" ("dear devil"), and
@@ -369,6 +369,18 @@ without spaces: <tt>@country:asia</tt>, <tt>@actor:asian</tt>,
 (<tt>@bird</tt>, <tt>@mammal</tt>, <tt>@plant</tt>...) take the groups above
 them: <tt>@bird:corvid</tt>, <tt>@mammal:primate</tt>, <tt>@bird:accipitridae</tt>.
 The search box suggests them as you type after the colon.</p>
+
+<p>Things are listed by their name and the other names Wikidata gives
+them, except that people and fictional characters only have the ones that
+are their name written out ("christopher pine" for Chris Pine). Their
+nicknames, birth names, titles and other spellings ("austrian oak",
+"stefani germanotta", "saint martin") are left out unless you add the
+qualifier <b><tt>aka</tt></b>:
+<tt><a href="/?q=%22_%2B%20%40kindof%3Atree%22%26%40actor%3Aaka">"_+ @kindof:tree"&amp;@actor:aka</a></tt>
+finds "austrian oak" too. <tt>@aka</tt> on its own is only those other
+names, of everything. <tt>@country</tt> is the countries of today (with an
+ISO code or in the UN, and England, Scotland, Wales and Northern Ireland);
+the rest of Wikidata's are <tt>@historicalcountry</tt>.</p>
 
 <p>Any list can also be <b>cut down to the entries of another</b> by naming
 it after a colon: <tt><a href="/?q=%40noun%3Aslang">@noun:slang</a></tt> is

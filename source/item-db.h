@@ -29,7 +29,8 @@ class ItemDb {
   // The items with any of these keys, sorted.
   std::vector<uint32_t> Items(std::vector<uint32_t> const& keys) const;
 
-  // An item's names (normalized), one per line.
+  // An item's names (normalized), one per line. Names its lists leave out
+  // (nicknames: only in @NAME:aka) come last, each marked with a "+".
   std::string Names(uint32_t item) const;
 
   // How well known an item is (more is better known), if the database

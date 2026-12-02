@@ -1254,7 +1254,14 @@ class LazyExprEngine {
       return -1;
     }
     std::vector<uint32_t> items = item_db->Items(keys);
+    // ":aka": with the names the plain list leaves out (nicknames, birth
+    // names), which the database marks with a "+".
+    bool aka = false;
     for (size_t i = 1; i < words.size(); ++i) {
+      if (words[i] == "aka") {
+        aka = true;
+        continue;
+      }
       keys = item_db->Keys(words[i]);
       if (keys.empty()) {
         error = "unknown qualifier \"" + words[i] + "\" in @" + name;
@@ -1284,6 +1291,8 @@ class LazyExprEngine {
           if (ok && !entry.empty()) entries.push_back(entry);
           entry.clear();
           ok = true;
+        } else if (c == '+' && entry.empty() && aka) {
+          continue;
         } else if (WordList::Slot(c) < 0) {
           ok = false;
         } else {
@@ -1443,7 +1452,7 @@ class LazyExprEngine {
     std::string with_facts = words[0];  // (and the qualifiers that are facts)
     std::vector<int> cut_to;
     for (size_t i = 1; i < words.size(); ++i) {
-      if (is_category && !item_db->Keys(words[i]).empty()) {
+      if (is_category && (words[i] == "aka" || !item_db->Keys(words[i]).empty())) {
         with_facts += ":" + words[i];
         continue;
       }

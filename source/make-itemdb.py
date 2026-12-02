@@ -8,7 +8,9 @@ and writes into OUTDIR:
   lists/NAME.txt  entries of each category list (@film, @pokemon, ...), one
                   per line, for make-list; also lists/wikidata.txt, every
                   name (of 40 characters or less) of every item with
-                  articles in --wikidata-sitelinks Wikipedias (@wikidata)
+                  articles in --wikidata-sitelinks Wikipedias (@wikidata),
+                  and lists/aka.txt, the names of things in categories
+                  that their lists leave out (@aka: nicknames, birth names)
   itemdb.bin      the items in those categories with their facts and how
                   well known they are, for qualified lists such as
                   @actor:american:male and @film:top500 (find-expr reads it
@@ -212,7 +214,88 @@ MIN_SITELINKS = {name: 1 for name in (
     "country", "city", "element", "language", "deity", "constellation",
     "pokemon", "dogbreed", "catbreed", "cocktail", "cheese", "usstate",
     "aminoacid", "planet", "chessopening", "racehorse", "pope", "romanemperor",
-    "pharaoh", "uspresident", "usvicepresident", "ukprimeminister")}
+    "pharaoh", "uspresident", "usvicepresident", "ukprimeminister",
+    "historicalcountry")}
+
+# @country is the countries of today: those with an ISO 3166 code or in the
+# UN, and England, Scotland, Wales, Northern Ireland and Kosovo. The rest of
+# Wikidata's countries (historical ones, and the odd province or dynasty it
+# calls a country) are @historicalcountry.
+# (Some historical ones still have their old codes or UN membership.)
+UN = "Q1065"
+HISTORICAL_COUNTRY = "Q3024240"
+# (And "China", Q29520: the country is "People's Republic of China", Q148.)
+COUNTRIES_TOO = {"Q21", "Q22", "Q25", "Q26", "Q1246", "Q29520"}
+
+
+def country_today(qid, facts):
+    return ("P297" in facts or UN in facts.get("P463", ()) or qid in COUNTRIES_TOO) and \
+        HISTORICAL_COUNTRY not in facts.get("P31", ())
+
+
+# Countries have many other names in Wikidata, most of them in other
+# languages ("Nihon-koku"), codes ("TZA") or old ones ("Ngola"). @country
+# has the name, its full forms in English ("Kingdom of Belgium") and these
+# other English names; the rest are in @country:aka.
+STATE_WORDS = set("""
+    the of and republic kingdom state states federal federation federative
+    democratic peoples people's islamic united union commonwealth principality
+    grand duchy socialist arab islands island independent plurinational
+    bolivarian co operative cooperative federated sultanate emirates nation
+    oriental eastern popular dominion realm
+""".split())
+COUNTRY_NAMES = """
+    China|Holland|Burma|Britain|Great Britain|UK|U.K.|USA|U.S.A.|US|U.S.|America|
+    Czechia|Ivory Coast|Côte d'Ivoire|East Timor|Swaziland|Macedonia|Cape Verde|
+    Cabo Verde|Congo|Vatican|Holy See|Türkiye|Turkey|UAE|Emirates|Saudi|DRC|
+    DR Congo|Congo-Kinshasa|Congo-Brazzaville|Bosnia|Gambia|Bahamas|Myanmar|
+    Eswatini|Timor-Leste|South Korea|North Korea|Korea|Micronesia|Laos|Vietnam|
+    Viet Nam|Russia|Moldova|Syria|Iran|Brunei|Tanzania|Bolivia|Venezuela|
+    Palestine|Taiwan|Sao Tome|St Lucia|St Kitts|St Vincent|Nevis|Trinidad|Tobago|
+    Antigua|Barbuda|Herzegovina|Guinea-Bissau"""
+COUNTRY_NAMES_NORM = {normalize(n) for n in COUNTRY_NAMES.split("|")}
+
+
+def country_name(label, alias):
+    other, name = normalize(alias), normalize(label).split()
+    if not other:
+        return False
+    if other in COUNTRY_NAMES_NORM:
+        return True
+    words = other.split()
+    return set(name) - {"the"} <= set(words) and \
+        all(w in STATE_WORDS or w in name for w in words)
+
+
+# People and characters are listed by their name and the aliases that are
+# that name written out more or less fully ("Christopher Pine" for Chris
+# Pine): the alias ends with the same word (or has the whole of a one-word
+# name) and doesn't start with a title the name doesn't. Their other aliases
+# (nicknames like "Austrian Oak", birth names, "Saint Martin" for Martin of
+# Tours, other spellings) are only in @NAME:aka and @aka.
+HUMAN = "Q5"
+NAME_TITLES = set("""
+    the sir dame lord lady saint st san santa sankt king queen pope prince
+    princess emperor empress duke duchess count countess baron baroness dr mr
+    mrs ms miss general captain president father brother sister blessed
+""".split())
+NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
+
+
+def name_words(text):
+    words = normalize(text).split()
+    while len(words) > 1 and words[-1] in NAME_SUFFIXES:
+        words.pop()
+    return words
+
+
+def same_name(label, alias):
+    name, other = name_words(label), name_words(alias)
+    if not name or not other:
+        return False
+    if other[0] in NAME_TITLES and other[0] != name[0]:
+        return False
+    return other[-1] == name[-1] or (len(name) == 1 and name[0] in other)
 
 # Big classes that aren't lists after all. Wikimedia's own pages, classes of
 # classes and abstractions ("occurrence", "aspect of history"):
@@ -513,6 +596,8 @@ def main():
         categories[name] = (set(), False, MIN_SITELINKS.get(name, 2))
     for name in TAXA:
         categories[name] = (set(), False, 0)
+    # (Wikidata's countries that aren't countries today; see country_today.)
+    categories["historicalcountry"] = (set(), False, MIN_SITELINKS["historicalcountry"])
     curated = list(CLASSES.items()) + list(OCCUPATIONS.items()) + list(POSITIONS.items())
     # (Classes the curated lists start from aren't listed again by label.)
     curated_roots = {r for _, roots in curated for r in roots}
@@ -522,6 +607,7 @@ def main():
         labels[name] = " / ".join((value_names.get(qnum(r)) or ["?"])[0] for r in roots)
     for name, sci in TAXA.items():
         labels[name] = " / ".join(sci)
+    labels["historicalcountry"] = "historical country"
     places = descendants(children, PLACE_ROOTS, max_depth=8, max_size=10 ** 8)
     pruned = []
     for c, k in counts.most_common():
@@ -613,6 +699,7 @@ def main():
             postings.append(array.array("I"))
         return keys[k]
     codes = collections.defaultdict(set)
+    with_aka = 0  # (items with aka names)
     all_roots = set().union(*taxa_roots.values())
     with open(entries_path, "w", encoding="utf-8") as entries, \
          open(lookup_path, "w", encoding="utf-8") as lookup, \
@@ -667,6 +754,9 @@ def main():
                     cats.update(by_genre.get(c, ()))
             cats.update(by_kind.get(qid, ()))
             cats.update(taxa_cats)
+            if "country" in cats and not country_today(qid, facts):
+                cats.discard("country")
+                cats.add("historicalcountry")
             cats = {c for c in cats if sitelinks >= categories[c][2]}
             # Lookup: every name of every item, with its categories.
             cat_text = ",".join(sorted(cats))
@@ -678,21 +768,43 @@ def main():
                     lookup.write("%s\t%s\t%s\t%s\t%s\n" % (norm, qid, names[0], desc, cat_text))
             if not cats:
                 continue
-            # Category entries: the label, and aliases that aren't just a word.
+            # Category entries: the label, and aliases that aren't just a word
+            # (and for people and characters, that are their name: see
+            # same_name). The rest are only in @NAME:aka and @aka.
             # (Living things are by their English names, "lion" too.)
-            listed = names if taxa_cats else \
-                names[:1] + [n for n in names[1:] if " " in n or n.lower() not in common]
+            if taxa_cats:
+                listed, aka = names, []
+            elif "country" in cats:
+                listed = names[:1] + [n for n in names[1:] if country_name(names[0], n)]
+                aka = [n for n in names[1:] if n not in listed]
+            else:
+                personal = HUMAN in facts.get("P31", ()) or "character" in cats
+                listed = names[:1] + [
+                    n for n in names[1:] if (" " in n or n.lower() not in common) and
+                    (not personal or same_name(names[0], n))]
+                aka = [n for n in names[1:] if n not in listed]
             for c in cats:
                 for nm in listed:
                     entries.write("%s\t%s\n" % (c, nm))
+            for nm in aka:
+                entries.write("aka\t%s\n" % nm)
             # Item database.
             item = len(names_off) - 1
+            # (One per line; the aka names after the others, marked "+",
+            # which find-expr leaves out unless the list says :aka.)
             norms = []
             for nm in listed:
                 norm = normalize(nm)
                 if norm and norm not in norms and len(norm) <= 100:
                     norms.append(norm)
-            names_blob.write(("\n".join(norms) + "\n").encode("utf-8"))
+            akas = []
+            for nm in aka:
+                norm = normalize(nm)
+                if norm and norm not in norms and norm not in akas and len(norm) <= 100:
+                    akas.append(norm)
+            if akas:
+                with_aka += 1
+            names_blob.write(("\n".join(norms + ["+" + a for a in akas]) + "\n").encode("utf-8"))
             names_off.append(names_blob.tell())
             # How well known the item is: mostly how many Wikipedias have it
             # (what lasts), and how much it's read (which also tells apart
@@ -741,7 +853,8 @@ def main():
         elif k.startswith("born:") or k.startswith("died:"):
             qualifiers[k.replace(":", "")].add(k)
 
-    # itemdb.bin: see item-db.h.
+    # itemdb.bin: see item-db.h. ("aka" is find-expr's own qualifier.)
+    qualifiers.pop("aka", None)
     aliases = []  # (word, [key ids])
     for w, ks in qualifiers.items():
         ids = sorted(keys[k] for k in ks if k in keys)
@@ -758,10 +871,11 @@ def main():
     os.remove(os.path.join(args.outdir, "itemdb.names"))
 
     # Suggestions: qualifier words by how many items they cover.
+    suggest = [(w, sum(len(postings[i]) for i in ids)) for w, ids in aliases
+               if not w.startswith(b"cat:")] + [(b"aka", with_aka)]
     with open(os.path.join(args.outdir, "qualifiers.tsv"), "w", encoding="utf-8") as f:
-        for w, ids in aliases:
-            if not w.startswith(b"cat:"):
-                f.write("%s\t%d\n" % (w.decode(), sum(len(postings[i]) for i in ids)))
+        for w, n in sorted(suggest):
+            f.write("%s\t%d\n" % (w.decode(), n))
     with open(os.path.join(args.outdir, "categories.tsv"), "w", encoding="utf-8") as f:
         for name in sorted(categories):
             k = keys.get("cat:" + name)
@@ -769,7 +883,7 @@ def main():
                                       labels.get(name, "")))
 
     # Category lists, one text file each, and the codes.
-    split_entries(entries_path, os.path.join(args.outdir, "lists"), set(categories))
+    split_entries(entries_path, os.path.join(args.outdir, "lists"), set(categories) | {"aka"})
     for name, values in codes.items():
         with open(os.path.join(args.outdir, "lists", name + ".txt"), "w", encoding="utf-8") as f:
             for v in sorted(values):
