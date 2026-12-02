@@ -1305,8 +1305,10 @@ class LazyExprEngine {
     int list;
     bool loose;        // its letters are loose in an anagram ("@@name")
     int spare;         // ...with this many left out (-1: any)
+    bool negated;      // under a "!" (an odd number of them)
   };
   std::vector<ListUse> list_uses;
+  int negations = 0;   // "!"s around what's being parsed
   std::map<size_t, int> list_swaps;
   std::unordered_map<std::string, int> entry_lists;
 
@@ -2511,6 +2513,10 @@ class LazyExprEngine {
       }
     }
 
+    // (Lists under a "!" are noted as such: a match isn't made of them.)
+    const int nots = std::count_if(prefixes.begin(), prefixes.end(),
+                                   [](Prefix const& pre) { return pre.op == '!'; });
+    negations += nots;
     std::vector<Id> pieces;
     ParsePieces(&p, &pieces, quoted);
     *out = EPS;
@@ -2541,6 +2547,7 @@ class LazyExprEngine {
       }
     }
 
+    negations -= nots;
     for (size_t i = prefixes.size(); i > 0; --i) {
       Prefix const& pre = prefixes[i - 1];
       if (pre.op != '~' && pre.op != ':' && nodes[*out].has_var)
@@ -2858,7 +2865,7 @@ class LazyExprEngine {
     *list = LoadList(name);
     if (*list < 0) return NULL;
     auto swap = list_swaps.find(list_uses.size());
-    list_uses.push_back(ListUse{std::string(p, q), *list, false, 0});
+    list_uses.push_back(ListUse{std::string(p, q), *list, false, 0, negations % 2 == 1});
     if (swap != list_swaps.end()) *list = swap->second;
     return q;
   }
@@ -2961,6 +2968,7 @@ const char* LazyExprFilter::Parse(const char* expr, bool trailing_space) {
   pattern = EMPTY;
   engine->error.clear();
   engine->list_uses.clear();
+  engine->negations = 0;
   engine->group_expr.assign(engine->group_expr.size(), -1);
   engine->group_limits.clear();
   const char* p = engine->ParseExpr(expr, &pattern, false);
@@ -2998,7 +3006,7 @@ std::vector<LazyExprFilter::Parts> LazyExprFilter::Explain(
   for (char c : text) if (c != ' ') letters += c;
   std::vector<std::vector<std::string>> entries(uses.size());
   for (size_t i = 0; i < uses.size(); ++i)
-    engine->FindEntries(uses[i], letters, &entries[i]);
+    if (!uses[i].negated) engine->FindEntries(uses[i], letters, &entries[i]);
 
   long tries = 0;
   std::vector<size_t> chosen(uses.size(), 0);

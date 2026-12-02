@@ -540,6 +540,8 @@ int main(int argc, char *argv[]) {
 
   // Which entries a match is made of.
   TestExplain("\"@color @thing\"", "red car", "@color=red,@thing=car");
+  // (A list under "!" isn't what a match is made of.)
+  TestExplain("\"@color _+\"&!\"@thing _+\"", "red sky", "@color=red");
   TestExplain("@color@thing", "navy blue sky", "@color=navy blue,@thing=sky");
   TestExplain("<@color@thing>", "big housered", "@color=red,@thing=big house");
   TestExplain("\"<@@color>\"", "der", "@@color=red");
