@@ -38,6 +38,7 @@
   <li><a href="#examples_mortaljeopardy">Mortal Jeopardy</a>
   </ul>
 <li><a href="#how">How It Works (and Why It's So Slow Sometimes)</a>
+<li><a href="#api">API (for Programs)</a>
 </ul>
 
 <h2><a name="what">What It Is</a></h2>
@@ -614,9 +615,17 @@ child of each visited node is queued; its next sibling is queued when it is
 visited.</p>
 
 <p>More commonly, the search process itself can take a long time as a large
-number of nodes are visited. After 1,000,000 nodes are visited, the search is
-terminated (with the "Computation limit exceeded" message) whether or not any
-results have been shown.</p>
+number of nodes are visited. After 1,000,000 nodes are visited, or 30 seconds
+of computer time, the search is stopped ("computation limit reached" or "time
+limit reached") whether or not any results have been shown. Then a
+<b>think harder</b> link runs the same search again with four times the nodes
+and twice the time, up to three times (64 million nodes and 4 minutes).
+Only one such search runs at a time, so it may wait its turn.</p>
+
+<p>A few searches run at once; more wait their turn, and the page says how
+many are ahead. Each visitor can have two searches running or waiting at a
+time. Searches are logged, with the visitor's address, to keep the site
+working for everyone; the log keeps only the most recent ones.</p>
 
 <p>The search works best from the more constrained end of the pattern.
 <tt><a href="/?q=the_*">the_*</a></tt> can walk the subtrie of phrases
@@ -635,6 +644,40 @@ words (or you know where word breaks go).</p>
 the 250MB+ index file has a way of getting paged out when people want to, you
 know, read their mail or something. So that can add a few seconds when first
 using the service.</p>
+
+<h2><a name="api">API (for Programs)</a></h2>
+
+<p>The same searches are available as JSON, for scripts and other puzzle
+tools (any site can call them from a browser). Searches through the API take
+turns with the page's and have the usual limits (no "think harder"), and
+they're logged the same way.</p>
+
+<dl>
+<dt><tt>/api/search?q=<i>pattern</i>&amp;n=100&amp;limit=first:3</tt>
+<dd>Results as they're found, one JSON object per line
+(<tt>{"text": "west", "score": 2847117.0}</tt>), then a last line saying how
+the search ended: <tt>{"end": "done", "results": 3, "seconds": 0.18}</tt>.
+<tt>end</tt> is <tt>done</tt> (no more results), <tt>more</tt> (there are more
+than <tt>n</tt>), <tt>limit</tt> or <tt>cpu</tt> (the computation or time
+limit), or <tt>error</tt> (with a <tt>message</tt>). <tt>n</tt> is how many
+results (default 100, up to 1,000); <tt>limit</tt>, if given, keeps at most N
+results per first word, last word or any word (<tt>first:N</tt>,
+<tt>last:N</tt>, <tt>word:N</tt>), like "limit repeats" on the page.
+<dt><tt>/api/explain?q=<i>pattern</i>&amp;text=<i>result</i></tt>
+<dd>What the <b>?</b> by a result shows: the ways it's made of entries of the
+pattern's lists, and the Wikidata items and dictionary entries named like
+its words.
+<dt><tt>/api/lists</tt>
+<dd>Every list, with a description.
+<dt><tt>/api/qualifiers?list=country&amp;p=as</tt>
+<dd>What can follow <tt>@country:</tt>, starting with "as".
+</dl>
+
+<p>For example:</p>
+<pre>curl 'https://nutrimaxxer.cpc2.org/api/search?q=%22@adj+@noun%22%26%3Cdaredevil%3E&amp;n=5'</pre>
+
+<p>Too many searches at once from one address get status 429 and
+<tt>{"error": ...}</tt>; so does a full queue. Bad parameters get 400.</p>
 
 <hr>
 <address>updated Jan 29, 2025 - egnor@ofb.net</address>

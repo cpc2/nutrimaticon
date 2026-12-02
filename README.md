@@ -316,10 +316,27 @@ jump to the search box; recent searches are offered as you type.
 
 Options: `--port` (default 8080), `--host` (default 127.0.0.1, this machine
 only; use 0.0.0.0 to serve your network), `--searches` (searches run at once,
-default 3), and per-search limits `--cpu-seconds` (30) and `--memory-mb`
-(3072, not counting the index, which is mapped into memory). Each search stops after 1M index nodes, with a link to try twice as
-hard. The binary and index can also be set with `$NUTRIMATIC_FIND_EXPR` and
-`$NUTRIMATIC_INDEX`.
+default 3; more wait their turn, first come first served, up to 30, and each
+visitor can have 2 running or waiting), and per-search limits `--cpu-seconds`
+(30) and `--memory-mb` (3072, not counting the index, which is mapped into
+memory). Each search stops after 1M index nodes or its CPU time, with a
+"think harder" link to run it again with 4x the nodes and 2x the time, up
+to 3 times. The link is signed with a key the server keeps in `harder.key`
+next to the index, so it can't be asked for directly, and those searches run
+one at a time. The binary and index can also be set with
+`$NUTRIMATIC_FIND_EXPR` and `$NUTRIMATIC_INDEX`.
+
+Every search, on the page or through the API (`/api/search`, `/api/explain`,
+`/api/lists`, `/api/qualifiers`; see `usage.html#api`), is logged to
+`searches.jsonl` next to the index (`--log FILE`, or `--log none`): one JSON
+object per line, with the visitor's address (Cloudflare's
+`CF-Connecting-IP` when behind a tunnel), how it ended, and its CPU time. Past
+20 MB it moves to `searches.jsonl.1`. To sum it up (searches and CPU time
+per address, the most common searches):
+
+```
+web/nutrimaxxer.py --report index/searches.jsonl --days 7
+```
 
 To put it on a public site, run it behind a reverse proxy, with buffering
 off so results stream (for nginx, `proxy_pass http://127.0.0.1:8080;` and

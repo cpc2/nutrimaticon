@@ -10,6 +10,8 @@
 # find-expr finds them, and fill columns left to right.
 
 import argparse
+import hashlib
+import hmac
 import html
 import http.server
 import json
@@ -33,7 +35,7 @@ except ImportError:
   resource = None
 
 # When find-expr reports searching this many nodes, give up and offer to
-# try harder (twice as many).
+# think harder (see HARDER_LEVELS).
 MAX_COMPUTATION = 1000000
 
 # Results per batch ("more" fetches the next batch)
@@ -272,7 +274,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
   if (!results) return;
 
-  // The status (count, "more", "try harder") also shows above the results.
+  // The status (count, "more", "think harder") also shows above the results.
   function showStatus() {
     var end = document.getElementById("end");
     document.getElementById("status").innerHTML = end ? end.innerHTML : "";
@@ -513,12 +515,14 @@ HOME_END = """
 <ul>
 <li><a href="usage.html">Usage guide</a>: usage tips,
 worked examples, why it's slow.
+<li><a href="usage.html#api">API</a>: the same searches as JSON, for programs.
 <li><a href="https://github.com/PuzzleTechHub/nutrimatic">Source code</a>:
 not completely documented, but it's there!
 </ul>
 <p><small>Tips: press <kbd>/</kbd> to search, click a result to copy it, and
 click the <b>?</b> by a result (or right-click it) to see what it is. Type
-<kbd>@</kbd> for word lists.</small></p>
+<kbd>@</kbd> for word lists. Searches are logged, with your address, to
+keep the site working for everyone.</small></p>
 </body></html>
 """
 
@@ -536,9 +540,9 @@ RESULT_ITEM = '<div class="r" style="font-size: %(size).2fem" title="%(title)s">
 
 END = '<div id="end">%s</div>\n'
 
-# How far a search has got toward its computation limit, while it runs.
-PROGRESS = ('<script>document.getElementById("status").textContent = '
-            '"searching\\u2026 %d%%";</script>\n')
+# While a search waits its turn or runs: what it's doing, and how far it
+# has got toward its computation limit.
+STATUS = '<script>document.getElementById("status").textContent = "%s";</script>\n'
 
 #####
 # Syntax and examples for the home page (and the results page's "syntax")
@@ -836,7 +840,7 @@ def explain(query, text):
     run = subprocess.run(
         [config.find_expr, "-x", text, config.index, query],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
-        preexec_fn=config.limit_child)
+        preexec_fn=config.limit_child(config.cpu_seconds))
   except (OSError, subprocess.SubprocessError):
     return []
   ways = []
@@ -1059,6 +1063,218 @@ def post_to_discord(url, text, contact):
     print("suggestion not posted to Discord: %s" % e, flush=True)
 
 
+#####
+# Taking turns. A few searches run at once (each can use a lot of memory and
+# a whole CPU); the rest wait in line, first come first served, and see how
+# many are ahead of them. Each visitor can have only a couple of searches
+# running or waiting, so nobody fills the line by themselves, and the line
+# itself is only so long. "Think harder" searches (more CPU time) run one at
+# a time, so they can't take every turn either.
+
+class Busy(Exception):
+  pass
+
+
+class SearchSlots:
+  def __init__(self, slots, heavy_slots=1, max_waiting=30, per_visitor=2):
+    self.cond = threading.Condition()
+    self.free, self.heavy_free = slots, heavy_slots
+    self.max_waiting, self.per_visitor = max_waiting, per_visitor
+    self.waiting = []  # tickets, in the order they came
+    self.visitors = {}  # visitor -> their searches running or waiting
+
+  def enter(self, visitor, heavy=False):
+    """Joins the line, or raises Busy (with why, for the visitor)."""
+    with self.cond:
+      if self.visitors.get(visitor, 0) >= self.per_visitor:
+        raise Busy("You already have %d searches running or waiting; "
+                   "please wait for one to finish." % self.per_visitor)
+      if len(self.waiting) >= self.max_waiting:
+        raise Busy("The server is very busy right now; please try again in a minute.")
+      ticket = {"visitor": visitor, "heavy": heavy, "running": False}
+      self.waiting.append(ticket)
+      self.visitors[visitor] = self.visitors.get(visitor, 0) + 1
+      return ticket
+
+  def _next(self):
+    # (The first in line that can run now: a "think harder" search waiting
+    # for its slot doesn't hold up ordinary ones behind it.)
+    if self.free > 0:
+      for ticket in self.waiting:
+        if not ticket["heavy"] or self.heavy_free > 0:
+          return ticket
+    return None
+
+  def wait(self, ticket, timeout):
+    """None once it's the ticket's turn (it's running), else how many are
+    ahead of it after `timeout` seconds."""
+    with self.cond:
+      if self.cond.wait_for(lambda: self._next() is ticket, timeout):
+        self.waiting.remove(ticket)
+        self.free -= 1
+        self.heavy_free -= ticket["heavy"]
+        ticket["running"] = True
+        return None
+      return self.waiting.index(ticket)
+
+  def leave(self, ticket):
+    with self.cond:
+      if ticket["running"]:
+        self.free += 1
+        self.heavy_free += ticket["heavy"]
+        ticket["running"] = False
+      elif ticket in self.waiting:
+        self.waiting.remove(ticket)
+      else:
+        return
+      v = ticket["visitor"]
+      self.visitors[v] -= 1
+      if not self.visitors[v]:
+        del self.visitors[v]
+      self.cond.notify_all()
+
+
+# The search log: one JSON object per line, for each search on the page or
+# through the API ({"time", "ip", "via", "q", "outcome", "results",
+# "seconds", "cpu", ...}), to see how the site is used and spot anyone
+# overloading it. It's kept small: past LOG_MAX_BYTES it's moved to NAME.1
+# (replacing the one before), so only the last few hundred thousand
+# searches are kept. "--report" sums it up.
+LOG_MAX_BYTES = 20 * 1024 * 1024
+
+
+class SearchLog:
+  def __init__(self, path):
+    self.path = path
+    self.lock = threading.Lock()
+
+  def write(self, record):
+    if not self.path:
+      return
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    with self.lock:
+      try:
+        if os.path.getsize(self.path) > LOG_MAX_BYTES:
+          os.replace(self.path, self.path + ".1")
+      except OSError:
+        pass
+      try:
+        # (Readable only by the server's user: it has visitors' addresses.)
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+          f.write(line)
+      except OSError as e:
+        print("search not logged: %s" % e, flush=True)
+
+
+def report(path, days):
+  """Prints a summary of the search log: searches per address (with their
+  CPU time and how many were turned away or hit a limit), and the most
+  common searches."""
+  since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - days * 86400))
+  records = []
+  for name in (path + ".1", path):
+    try:
+      with open(name, encoding="utf-8") as f:
+        for line in f:
+          try:
+            r = json.loads(line)
+          except ValueError:
+            continue
+          if r.get("time", "") >= since:
+            records.append(r)
+    except OSError:
+      pass
+  if not records:
+    print("No searches logged in the last %g days (%s)." % (days, path))
+    return
+  print("%d searches in the last %g days, from %s to %s\n"
+        % (len(records), days, records[0]["time"], records[-1]["time"]))
+  by_ip = {}
+  for r in records:
+    s = by_ip.setdefault(r.get("ip", "?"), {"n": 0, "api": 0, "cpu": 0.0, "busy": 0,
+                                           "limit": 0, "harder": 0, "last": ""})
+    s["n"] += 1
+    s["api"] += r.get("via") == "api"
+    s["cpu"] += r.get("cpu") or 0
+    s["busy"] += r.get("outcome") == "busy"
+    s["limit"] += r.get("outcome") in ("limit", "cpu")
+    s["harder"] += bool(r.get("level"))
+    s["last"] = r["time"]
+  print("%-40s %8s %6s %9s %6s %6s %6s  %s" % ("address", "searches", "api", "cpu s",
+                                               "busy", "limit", "harder", "last"))
+  for ip, s in sorted(by_ip.items(), key=lambda kv: -kv[1]["cpu"])[:25]:
+    print("%-40s %8d %6d %9.1f %6d %6d %6d  %s" % (ip, s["n"], s["api"], s["cpu"],
+                                                   s["busy"], s["limit"], s["harder"],
+                                                   s["last"]))
+  counts = {}
+  for r in records:
+    counts[r.get("q", "")] = counts.get(r.get("q", ""), 0) + 1
+  print("\nMost searched:")
+  for q, n in sorted(counts.items(), key=lambda kv: -kv[1])[:15]:
+    print("%6d  %s" % (n, q))
+
+
+# "Think harder": a search that hits its limit (nodes or CPU time) offers a
+# link to run it again with more of both, up to HARDER_LEVELS times
+# (level L: 4^L times the nodes, 2^L times the CPU time). Only the page
+# offers it, and only for a search that has hit its limit: the link carries
+# a signature (made with a key only the server has) of the search and its
+# level, so a level can't be asked for directly, and the API has none.
+HARDER_LEVELS = 3
+
+
+def harder_token(level, query, lim, by):
+  message = "\0".join([str(level), query, str(lim), by]).encode("utf-8")
+  digest = hmac.new(Handler.config.harder_key, message, hashlib.sha256).hexdigest()
+  return "%d.%s" % (level, digest[:20])
+
+
+def harder_level(token, query, lim, by):
+  """The level a "think harder" link allows (0 if it's missing or not
+  signed for this search)."""
+  level, _, _ = token.partition(".")
+  if not level.isdigit() or not 1 <= int(level) <= HARDER_LEVELS:
+    return 0
+  good = harder_token(int(level), query, lim, by)
+  return int(level) if hmac.compare_digest(good, token) else 0
+
+
+def load_key(path):
+  """A secret key kept in a file (made on first use, readable only by the
+  server's user), so links stay good when the server restarts."""
+  try:
+    with open(path, "rb") as f:
+      key = f.read()
+    if len(key) >= 32:
+      return key
+  except OSError:
+    pass
+  key = os.urandom(32)
+  try:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+      f.write(key)
+  except OSError as e:
+    print("key not saved (%s): \"think harder\" links stop working on restart" % e,
+          flush=True)
+  return key
+
+
+def reap(proc):
+  """Waits for find-expr to end; returns its CPU time in seconds (None
+  where that can't be known)."""
+  if proc.returncode is None and hasattr(os, "wait4"):
+    try:
+      _, status, usage = os.wait4(proc.pid, 0)
+      proc.returncode = os.waitstatus_to_exitcode(status)
+      return round(usage.ru_utime + usage.ru_stime, 2)
+    except ChildProcessError:
+      pass
+  proc.wait()
+  return None
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
   server_version = "Nutrimaxxer"
   config = None  # set in main()
@@ -1148,10 +1364,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
     if not self.config.quiet:
       super().log_message(format, *args)
 
+  def visitor(self):
+    # (Behind Cloudflare every request comes from the tunnel's address, and
+    # Cloudflare sets this header, so visitors can't choose it.)
+    return self.headers.get("CF-Connecting-IP") or self.client_address[0]
+
+  def new_record(self, via, query, **extra):
+    """The start of a search log entry (see SearchLog)."""
+    record = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "ip": self.visitor(),
+              "via": via, "q": query[:1000]}
+    record.update((k, v) for k, v in extra.items() if v)
+    return record
+
   def do_GET(self):
     url = urllib.parse.urlsplit(self.path)
+    params = urllib.parse.parse_qs(url.query)
+    if url.path.startswith("/api/"):
+      return self.api(url.path, lambda name, default="": params.get(name, [default])[0])
     if url.path in ("/tags.json", "/qualifiers.json", "/info.json"):
-      params = urllib.parse.parse_qs(url.query)
       if url.path == "/tags.json":
         data = tag_list()
       elif url.path == "/qualifiers.json":
@@ -1161,23 +1391,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
       return self.send_text(json.dumps(data), content_type="application/json")
     if url.path != "/":
       return self.send_static(url.path)
-    params = urllib.parse.parse_qs(url.query)
     query = params.get("q", [""])[0].strip()
     if not query:
       return self.send_text(home_page())
     try:
       start = max(0, int(params.get("start", [0])[0]))
       num = min(max(1, int(params.get("num", [PER_PAGE])[0])), 5000)
-      comp = min(max(1, int(params.get("comp", [MAX_COMPUTATION])[0])),
-                 MAX_COMPUTATION * 64)
       lim = min(max(0, int(params.get("lim", [0])[0] or 0)), 999)
     except ValueError:
       return self.send_error(400, "Bad number")
     by = params.get("by", ["first"])[0]
     if by not in LIMIT_BY:
       by = "first"
-    # (Kept in every link: "more", "try harder".)
+    # (Kept in every link: "more", "think harder".)
     self.limit = {"lim": lim, "by": by} if lim else {}
+    self.harder = params.get("harder", [""])[0]
+    self.level = harder_level(self.harder, query, lim, by)
     part = "part" in params
     self.send_response(200)
     self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1186,7 +1415,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     self.send_header("Cache-Control", "no-store, no-transform")
     self.end_headers()
     try:
-      self.search(query, start, num, comp, part)
+      self.search(query, start, num, part)
     except (BrokenPipeError, ConnectionResetError):
       pass  # the browser went away; search() has stopped find-expr
 
@@ -1194,8 +1423,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     self.wfile.write(text.encode("utf-8"))
     self.wfile.flush()
 
-  def search(self, query, start, num, comp, part):
-    lim, by = self.limit.get("lim", 0), self.limit.get("by", "first")
+  def search(self, query, start, num, part):
+    lim, by, level = self.limit.get("lim", 0), self.limit.get("by", "first"), self.level
     if not part:
       title = "%s - Nutrimaxxer" % html.escape(query)
       q = html.escape(query, quote=True)
@@ -1210,26 +1439,80 @@ class Handler(http.server.BaseHTTPRequestHandler):
                  RESULTS_TOP % {"form": form, "syntax": syntax_list(), "limit": limit})
 
     began = time.monotonic()
-    args = [self.config.find_expr] + (["-l", "%s:%d" % (by, lim)] if lim else [])
-    with self.server.searches:  # a few at a time; each can use a lot of memory
-      proc = subprocess.Popen(
-          args + [self.config.index, query],
-          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-          env=dict(os.environ, NUTRIMATIC_MAX_NODES=str(comp)),
-          preexec_fn=self.config.limit_child)
-      try:
-        end = self.stream(proc, query, start, num, comp, part)
-      finally:
-        if proc.poll() is None:
-          proc.kill()
-        proc.wait()
-        proc.stdout.close()
-        proc.stderr.close()
-
-    seconds = time.monotonic() - began
-    self.write(END % end.replace("{time}", "%.2f s" % seconds))
+    record = self.new_record("web", query, start=start, lim=lim, by=lim and by,
+                             level=level)
+    rn, outcome, message = 0, "gone", ""
+    ticket = found = None
+    try:
+      ticket = self.server.slots.enter(self.visitor(), level > 0)
+      found = self.find(ticket, query, lim, by, level, record)
+      for event in found:
+        kind = event[0]
+        if kind == "result":
+          if rn >= start + num:
+            outcome = "more"
+            break
+          if rn >= start:
+            # Hovering shows the score and the enumeration, e.g. "2,630 (6)".
+            value, text = event[1], event[2]
+            shown = "{:,.0f}".format(value) if value >= 1 else "%.3g" % value
+            lengths = ",".join(str(len(w)) for w in text.split())
+            self.write(RESULT_ITEM % {
+                "size": font_size(value),
+                "title": "%s (%s)" % (shown, lengths),
+                "text": html.escape(text)})
+          rn += 1
+        elif kind == "end":
+          outcome, message = event[1], event[2]
+          break
+        elif not part:  # (scripts don't run in a "more" batch)
+          if kind == "wait":
+            self.write(STATUS % ("waiting for a search to finish…" if not event[1] else
+                                 "waiting: %d searches ahead…" % event[1]))
+          else:
+            self.write(STATUS % ("searching… %d%%" % event[1]))
+    except Busy as e:
+      outcome, message = "busy", str(e)
+    finally:
+      if found is not None:
+        found.close()  # (stops find-expr, if it's still going)
+      if ticket is not None:
+        self.server.slots.leave(ticket)
+      record.update(outcome=outcome, results=rn,
+                    seconds=round(time.monotonic() - began, 2))
+      self.server.log.write(record)
+    if outcome == "gone":
+      return
+    end = self.status(outcome, message, rn, query, start, num)
+    self.write(END % end.replace("{time}", "%.2f s" % (time.monotonic() - began)))
     if not part:
       self.write("</div>\n</body></html>\n")
+
+  def status(self, outcome, message, rn, query, start, num):
+    """The closing status line of a search (with {time} for its time)."""
+    carry = dict(self.limit, **({"harder": self.harder} if self.level else {}))
+    if outcome == "more":
+      link = search_link(query, start=start + num, num=num, **carry)
+      return ("%s &middot; {time} &middot; "
+              "<a class=\"more\" href=\"%s\">more &raquo;</a>"
+              % (count(rn), html.escape(link)))
+    if outcome in ("limit", "cpu"):
+      out = "%s &middot; {time} &middot; %s" % (
+          count(rn), "computation limit reached" if outcome == "limit" else
+          "time limit reached")
+      if self.level < HARDER_LEVELS:
+        lim, by = self.limit.get("lim", 0), self.limit.get("by", "first")
+        link = search_link(query, harder=harder_token(self.level + 1, query, lim, by),
+                           **self.limit)
+        out += (" &middot; <a href=\"%s\" title=\"up to %d s\">think %sharder &raquo;</a>"
+                % (html.escape(link), self.config.cpu_seconds * 2 ** (self.level + 1),
+                   "even " if self.level else ""))
+      return out
+    if outcome in ("error", "busy"):
+      return '<b style="color: red">%s</b>' % html.escape(message).replace("\n", "<br>")
+    if rn == 0:
+      return "No results found, sorry. ({time})"
+    return "%s &middot; {time} &middot; no more" % count(rn)
 
   def client_gone(self):
     """Whether the browser has closed the connection."""
@@ -1239,62 +1522,188 @@ class Handler(http.server.BaseHTTPRequestHandler):
     except OSError:
       return True
 
-  def stream(self, proc, query, start, num, comp, part):
-    """Writes results; returns the closing status (with {time})."""
-    rn = 0
-    for line in proc.stdout:
-      line = line.decode("utf-8", "replace").rstrip("\n")
-      score, _, text = line.partition(" ")
-      if score == "#":
-        # (Searches that find little run a long time between results, and
-        # one the browser left would otherwise hold its slot until done.)
-        if self.client_gone():
-          return ""
-        if int(text) >= comp:  # node limit
-          harder = "even harder" if comp > MAX_COMPUTATION else "harder"
-          return ("%s &middot; {time} &middot; computation limit reached "
-                  "&middot; <a href=\"%s\">try %s &raquo;</a>"
-                  % (count(rn), html.escape(search_link(query, comp=comp * 2, **self.limit)),
-                     harder))
-        if not part:  # (scripts don't run in a "more" batch)
-          self.write(PROGRESS % (100 * int(text) // comp))
-        continue
-      if rn >= start + num:
-        link = search_link(query, start=start + num, num=num, comp=comp, **self.limit)
-        return ("%s &middot; {time} &middot; "
-                "<a class=\"more\" href=\"%s\">more &raquo;</a>"
-                % (count(rn), html.escape(link)))
-      if rn >= start:
-        # Hovering shows the score and the enumeration, e.g. "2,630 (6)".
-        value = float(score)
-        shown = "{:,.0f}".format(value) if value >= 1 else "%.3g" % value
-        lengths = ",".join(str(len(w)) for w in text.split())
-        self.write(RESULT_ITEM % {
-            "size": font_size(value),
-            "title": "%s (%s)" % (shown, lengths),
-            "text": html.escape(text)})
-      rn += 1
+  def find(self, ticket, query, lim, by, level, record):
+    """Runs find-expr once it's the ticket's turn (see SearchSlots), at a
+    "think harder" level. Yields ("wait", searches ahead) while waiting,
+    ("progress", percent of the node limit) and ("result", score, text)
+    as it goes, and last ("end", outcome, message), the outcome being done,
+    limit (nodes), cpu (time), error or gone (the visitor left). Closing it
+    early stops find-expr. Puts find-expr's CPU time in the record."""
+    config = self.config
+    comp = MAX_COMPUTATION * 4 ** level
+    queued = time.monotonic()
+    while True:
+      ahead = self.server.slots.wait(ticket, 2)
+      if ahead is None:
+        break
+      # (A visitor who left would otherwise keep their place in line.)
+      if self.client_gone():
+        yield ("end", "gone", "")
+        return
+      yield ("wait", ahead)
+    if time.monotonic() - queued >= 0.5:
+      record["waited"] = round(time.monotonic() - queued, 1)
 
-    error = proc.stderr.read().decode("utf-8", "replace").strip()
-    code = proc.wait()
-    if error:
-      return '<b style="color: red">%s</b>' % html.escape(error).replace("\n", "<br>")
-    xcpu = getattr(signal, "SIGXCPU", None)
-    if xcpu is not None and code == -xcpu:
-      return '<b style="color: red">find-expr killed: too much CPU time</b>'
-    if code < 0:
-      return '<b style="color: red">find-expr killed: signal %d</b>' % -code
-    if code > 0:
-      return '<b style="color: red">find-expr died: return code %d</b>' % code
-    if rn == 0:
-      return "No results found, sorry. ({time})"
-    return "%s &middot; {time} &middot; no more" % count(rn)
+    args = [config.find_expr] + (["-l", "%s:%d" % (by, lim)] if lim else [])
+    proc = subprocess.Popen(
+        args + [config.index, query],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=dict(os.environ, NUTRIMATIC_MAX_NODES=str(comp)),
+        preexec_fn=config.limit_child(config.cpu_seconds * 2 ** level))
+    try:
+      for line in proc.stdout:
+        line = line.decode("utf-8", "replace").rstrip("\n")
+        score, _, text = line.partition(" ")
+        if score == "#":
+          # (Searches that find little run a long time between results, and
+          # one the visitor left would otherwise hold its turn until done.)
+          if self.client_gone():
+            yield ("end", "gone", "")
+            return
+          if int(text) >= comp:  # node limit
+            yield ("end", "limit", "")
+            return
+          yield ("progress", 100 * int(text) // comp)
+          continue
+        try:
+          yield ("result", float(score), text)
+        except ValueError:
+          pass
+      error = proc.stderr.read().decode("utf-8", "replace").strip()
+      record["cpu"] = reap(proc)
+      code = proc.returncode
+      xcpu = getattr(signal, "SIGXCPU", None)
+      if xcpu is not None and code == -xcpu:
+        yield ("end", "cpu", "")
+      elif error:
+        yield ("end", "error", error)
+      elif code < 0:
+        yield ("end", "error", "find-expr killed: signal %d" % -code)
+      elif code > 0:
+        yield ("end", "error", "find-expr died: return code %d" % code)
+      else:
+        yield ("end", "done", "")
+    finally:
+      if proc.returncode is None:
+        proc.kill()
+        record["cpu"] = reap(proc)
+      proc.stdout.close()
+      proc.stderr.close()
 
-  def send_text(self, text, status=200, content_type="text/html; charset=utf-8"):
+  # The API: JSON for programs, no page around it (see usage.html#api).
+  #   /api/search?q=PATTERN[&n=100][&limit=first:3]  results as found, one
+  #       JSON object per line ({"text", "score"}), then {"end": done | more
+  #       | limit | cpu | error | busy, "results", "seconds"[, "message"]}
+  #   /api/explain?q=PATTERN&text=RESULT  what the "?" popup shows
+  #   /api/lists                       every list, with a description
+  #   /api/qualifiers?list=NAME&p=PREFIX  what can follow "@NAME:"
+  # Searches take turns with the page's, at the usual limits (no "think
+  # harder"), and are logged the same way.
+  def api(self, path, get):
+    if path == "/api/search":
+      return self.api_search(get)
+    if path == "/api/explain":
+      query, text = get("q").strip()[:1000], get("text").strip()[:300]
+      if not query or not text:
+        return self.send_json({"error": "needs q (the pattern) and text (a result)"}, 400)
+      record = self.new_record("api-explain", query, text=text)
+      ticket = None
+      try:
+        ticket = self.server.slots.enter(self.visitor())
+        while self.server.slots.wait(ticket, 2) is not None:
+          if self.client_gone():
+            record["outcome"] = "gone"
+            return
+        data = info(text, query)
+        record["outcome"] = "done"
+      except Busy as e:
+        record["outcome"] = "busy"
+        return self.send_json({"error": str(e)}, 429)
+      finally:
+        if ticket is not None:
+          self.server.slots.leave(ticket)
+        self.server.log.write(record)
+      return self.send_json(data)
+    if path == "/api/lists":
+      return self.send_json([{"name": n, "description": d} for n, d in tag_list()])
+    if path == "/api/qualifiers":
+      return self.send_json([
+          {"qualifier": f[0], "list": True} if len(f) > 2 else
+          {"qualifier": f[0], "items": f[1]}
+          for f in qualifier_suggestions(get("p"), get("list"))])
+    return self.send_json({"error": "no such API: see /usage.html#api"}, 404)
+
+  def api_search(self, get):
+    query = get("q").strip()[:1000]
+    try:
+      n = min(max(1, int(get("n") or 100)), 1000)
+    except ValueError:
+      return self.send_json({"error": "n is a number of results (up to 1000)"}, 400)
+    lim, by = 0, "first"
+    if get("limit"):
+      by, _, number = get("limit").partition(":")
+      if by not in LIMIT_BY or not number.isdigit():
+        return self.send_json({"error": "limit is first:N, last:N or word:N"}, 400)
+      lim = min(int(number), 999)
+    if not query:
+      return self.send_json({"error": "needs q, the pattern"}, 400)
+    began = time.monotonic()
+    record = self.new_record("api", query, n=n, lim=lim, by=lim and by)
+    try:
+      ticket = self.server.slots.enter(self.visitor())
+    except Busy as e:
+      record["outcome"] = "busy"
+      self.server.log.write(record)
+      return self.send_json({"error": str(e)}, 429)
+    rn, outcome, message = 0, "gone", ""
+    found = None
+    try:
+      self.send_response(200)
+      self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+      self.send_header("Cache-Control", "no-store, no-transform")
+      self.send_header("Access-Control-Allow-Origin", "*")
+      self.end_headers()
+      found = self.find(ticket, query, lim, by, 0, record)
+      for event in found:
+        if event[0] == "result":
+          if rn >= n:
+            outcome = "more"
+            break
+          self.write(json.dumps({"text": event[2], "score": event[1]},
+                                ensure_ascii=False) + "\n")
+          rn += 1
+        elif event[0] == "end":
+          outcome, message = event[1], event[2]
+          break
+      if outcome != "gone":
+        end = {"end": outcome, "results": rn,
+               "seconds": round(time.monotonic() - began, 2)}
+        if message:
+          end["message"] = message
+        self.write(json.dumps(end, ensure_ascii=False) + "\n")
+    except (BrokenPipeError, ConnectionResetError):
+      outcome = "gone"
+    finally:
+      if found is not None:
+        found.close()
+      self.server.slots.leave(ticket)
+      record.update(outcome=outcome, results=rn,
+                    seconds=round(time.monotonic() - began, 2))
+      self.server.log.write(record)
+
+  def send_json(self, data, status=200):
+    self.send_text(json.dumps(data, ensure_ascii=False), status,
+                   "application/json; charset=utf-8",
+                   {"Access-Control-Allow-Origin": "*"})
+
+  def send_text(self, text, status=200, content_type="text/html; charset=utf-8",
+                headers=None):
     body = text.encode("utf-8")
     try:
       self.send_response(status)
       self.send_header("Content-Type", content_type)
+      for name, value in (headers or {}).items():
+        self.send_header(name, value)
       self.send_header("Content-Length", str(len(body)))
       self.end_headers()
       if self.command != "HEAD":
@@ -1332,9 +1741,12 @@ def main():
                       help="address to listen on (default 127.0.0.1, this machine only)")
   parser.add_argument("--port", type=int, default=8080)
   parser.add_argument("--searches", type=int, default=3,
-                      help="searches run at once (default 3)")
+                      help="searches run at once (default 3); more wait their "
+                           "turn, up to 30, and each visitor can have 2 running "
+                           "or waiting")
   parser.add_argument("--cpu-seconds", type=int, default=30,
-                      help="CPU limit per search (default 30)")
+                      help="CPU limit per search (default 30; \"think harder\" "
+                           "doubles it, up to 3 times)")
   parser.add_argument("--memory-mb", type=int, default=3072,
                       help="working memory limit per search, not counting the "
                            "index (default 3072)")
@@ -1347,8 +1759,24 @@ def main():
                            "index; \"none\" for no suggestions box); they're "
                            "also posted to the Discord webhook in "
                            "$NUTRIMAXXER_WEBHOOK, if set")
-  parser.add_argument("--quiet", action="store_true", help="don't log requests")
+  parser.add_argument("--log", metavar="FILE",
+                      help="the search log (default searches.jsonl next to the "
+                           "index; \"none\" for no log): each search, with the "
+                           "visitor's address, how it ended and its CPU time")
+  parser.add_argument("--report", metavar="FILE", nargs="?", const="",
+                      help="instead of serving, sum up the search log (FILE, or "
+                           "--log's) for the last --days")
+  parser.add_argument("--days", type=float, default=7,
+                      help="days --report covers (default 7)")
+  parser.add_argument("--quiet", action="store_true",
+                      help="don't print each request (the search log is still kept)")
   config = parser.parse_args()
+  if config.report is not None:
+    path = config.report or config.log or (config.index and os.path.join(
+        os.path.dirname(os.path.abspath(config.index)), "searches.jsonl"))
+    if not path:
+      parser.error("--report needs the log file (or --log, or --index)")
+    return report(path, config.days)
   if not config.find_expr or not config.index:
     parser.error("needs --find-expr and --index (or $NUTRIMATIC_FIND_EXPR "
                  "and $NUTRIMATIC_INDEX)")
@@ -1365,14 +1793,22 @@ def main():
   if config.webhook and not config.webhook.startswith("https://"):
     parser.error("$NUTRIMAXXER_WEBHOOK must be an https:// URL")
 
-  def limit_child():
+  def limit_child(cpu_seconds):
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    resource.setrlimit(resource.RLIMIT_CPU, (config.cpu_seconds, config.cpu_seconds + 5))
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 5))
     # (RLIMIT_DATA, not RLIMIT_AS: the index is mapped into memory, and its
     # 1.4 GB would count against an address-space limit.)
     limit = config.memory_mb * 1024 * 1024
     resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
-  config.limit_child = limit_child if resource else None
+  # (limit_child(seconds) is what a search's process runs before find-expr.)
+  config.limit_child = ((lambda seconds: lambda: limit_child(seconds)) if resource
+                        else lambda seconds: None)
+  state_dir = os.path.dirname(os.path.abspath(config.index))
+  if config.log is None:
+    config.log = os.path.join(state_dir, "searches.jsonl")
+  elif config.log.lower() == "none":
+    config.log = None
+  config.harder_key = load_key(os.path.join(state_dir, "harder.key"))
 
   # Where find-expr finds word lists ("@name"): see find-expr.cpp.
   config.lists_dir = os.environ.get("NUTRIMATIC_LISTS") or os.path.join(
@@ -1390,7 +1826,8 @@ def main():
   else:
     server = http.server.ThreadingHTTPServer((config.host, config.port), Handler)
   server.daemon_threads = True
-  server.searches = threading.BoundedSemaphore(config.searches)
+  server.slots = SearchSlots(config.searches)
+  server.log = SearchLog(config.log)
 
   lock = threading.Lock()
   busy, last = 0, time.monotonic()
