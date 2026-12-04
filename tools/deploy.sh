@@ -63,7 +63,7 @@ cd "$1"
 before=$(readlink current 2> /dev/null || echo nothing)
 mv "releases/$2.tmp" "releases/$2"
 ln -sfn "releases/$2" current.new && mv -T current.new current
-systemctl --user stop nutrimaxxer.service ||
+systemctl --user --quiet stop nutrimaxxer.service ||
   echo "note: couldn't stop nutrimaxxer.service; restart the server by hand"
 ls -d releases/*/ | head -n -"$3" | xargs -r rm -rf
 for unit in current/web/systemd/*.service current/web/systemd/*.socket; do
