@@ -1,0 +1,11 @@
+# Config for nutrimaxxer-tunnel.service: copy to
+# ~/services/nutrimaxxer/cloudflared/config.yml (chmod 600 the credentials
+# file next to it). TUNNEL-ID and its credentials file come from
+# `cloudflared tunnel create NAME`; `cloudflared tunnel route dns NAME
+# nutrimaxxer.example.org` points the hostname at the tunnel.
+tunnel: TUNNEL-ID
+credentials-file: /home/USER/services/nutrimaxxer/cloudflared/TUNNEL-ID.json
+ingress:
+  - hostname: nutrimaxxer.example.org
+    service: http://localhost:8642
+  - service: http_status:404

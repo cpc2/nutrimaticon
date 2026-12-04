@@ -1,0 +1,27 @@
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential meson ninja-build pkg-config libtre-dev libxml2-dev
+      - name: Build
+        run: |
+          meson setup build source --buildtype=release
+          ninja -C build
+      - name: Test
+        run: meson test -C build --print-errorlogs
+      - name: Check the web server compiles
+        run: python3 -m py_compile web/nutrimaxxer.py

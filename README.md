@@ -348,6 +348,23 @@ To use no resources between visits, run it with systemd socket activation:
 `web/systemd/` has user units that listen on 127.0.0.1:8642, start the server
 on the first request and let it exit after 10 idle minutes (`--idle-exit`).
 
+`tools/deploy.sh HOST` puts the last commit on a server set up that way: it
+builds and tests `find-expr` from a clean export of `HEAD`, copies it with
+`web/` and `web_static/` to `~/services/nutrimaxxer/releases/DATE-COMMIT` on
+HOST, points `~/services/nutrimaxxer/current` at it and stops the server,
+which starts again on the next request. The indexes and `lists/` aren't part
+of a release: they stay in `~/services/nutrimaxxer/index`, copied there by
+hand. Run the script with no arguments for its settings and how to go back
+to an older release.
+
+For a public site without an open port, `web/systemd/` also has a unit for a
+Cloudflare Tunnel connector
+([cloudflared](https://github.com/cloudflare/cloudflared)),
+`nutrimaxxer-tunnel.service`, and an example of its config,
+`cloudflared-config.example.yml`. The unit runs cloudflared with
+`--no-autoupdate`: to update it, replace the binary with a newer release and
+`systemctl --user restart nutrimaxxer-tunnel.service`.
+
 ### Reproducing public versions
 
 If you want to reproduce historical results from the website, you need

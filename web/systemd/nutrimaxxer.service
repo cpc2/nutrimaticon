@@ -1,14 +1,20 @@
-# Started on demand by nutrimaxxer.socket. Expects the checkout's web/ and
-# web_static/ directories, the find-expr binary and the indexes (wiki.index
-# and wiki.rev.index) in ~/services/nutrimaxxer; change the paths to suit.
+# Started on demand by nutrimaxxer.socket. Expects, in ~/services/nutrimaxxer,
+# a release in current/ (web/, web_static/ and bin/find-expr, put there by
+# tools/deploy.sh) and the indexes (wiki.index and wiki.rev.index) and word
+# lists in index/; change the paths to suit.
 
 [Unit]
 Description=Nutrimaxxer web server
 Requires=nutrimaxxer.socket
 
 [Service]
-ExecStart=/usr/bin/python3 %h/services/nutrimaxxer/web/nutrimaxxer.py --find-expr %h/services/nutrimaxxer/bin/find-expr --index %h/services/nutrimaxxer/index/wiki.index --idle-exit 600 --quiet
+ExecStart=/usr/bin/python3 %h/services/nutrimaxxer/current/web/nutrimaxxer.py --find-expr %h/services/nutrimaxxer/current/bin/find-expr --index %h/services/nutrimaxxer/index/wiki.index --idle-exit 600 --quiet
 Nice=10
+# A backstop for the machine's other services, over the limits of each
+# search: three searches at once (--searches) of up to 3 GB (--memory-mb),
+# and room to spare. The parts of the index held in memory count too, but
+# those are given back when it runs short.
+MemoryMax=12G
 # Secrets, if any, kept out of this file (chmod 600):
 # NUTRIMAXXER_WEBHOOK=https://discord.com/api/webhooks/... posts suggestions.
 EnvironmentFile=-%h/services/nutrimaxxer/secrets.env

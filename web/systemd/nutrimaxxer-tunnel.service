@@ -1,0 +1,23 @@
+# Cloudflare Tunnel connector: serves the site at a public hostname without
+# opening a port. Expects the cloudflared binary in ~/services/nutrimaxxer/bin
+# and, in ~/services/nutrimaxxer/cloudflared, config.yml (see
+# cloudflared-config.example.yml) and the tunnel's credentials file. Install
+# as a user unit:
+#   cp web/systemd/nutrimaxxer-tunnel.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now nutrimaxxer-tunnel.service
+# cloudflared doesn't update itself here (--no-autoupdate): for a newer one,
+# replace the binary and restart this unit.
+
+[Unit]
+Description=Nutrimaxxer Cloudflare Tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/services/nutrimaxxer/bin/cloudflared tunnel --no-autoupdate --protocol http2 --config %h/services/nutrimaxxer/cloudflared/config.yml run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
