@@ -20,6 +20,7 @@ import mimetypes
 import os
 import re
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -28,11 +29,6 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-
-try:
-  import resource  # not on Windows
-except ImportError:
-  resource = None
 
 # When find-expr reports searching this many nodes, give up and offer to
 # think harder (see HARDER_LEVELS).
@@ -862,9 +858,9 @@ def explain(query, text):
     return []
   try:
     run = subprocess.run(
+        config.limits(config.cpu_seconds) +
         [config.find_expr, "-x", text, config.index, query],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
-        preexec_fn=config.limit_child(config.cpu_seconds))
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
   except (OSError, subprocess.SubprocessError):
     return []
   ways = []
@@ -1568,12 +1564,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     if time.monotonic() - queued >= 0.5:
       record["waited"] = round(time.monotonic() - queued, 1)
 
-    args = [config.find_expr] + (["-l", "%s:%d" % (by, lim)] if lim else [])
+    args = config.limits(config.cpu_seconds * 2 ** level) + [config.find_expr]
+    args += ["-l", "%s:%d" % (by, lim)] if lim else []
     proc = subprocess.Popen(
         args + [config.index, query],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env=dict(os.environ, NUTRIMATIC_MAX_NODES=str(comp)),
-        preexec_fn=config.limit_child(config.cpu_seconds * 2 ** level))
+        env=dict(os.environ, NUTRIMATIC_MAX_NODES=str(comp)))
     try:
       for line in proc.stdout:
         line = line.decode("utf-8", "replace").rstrip("\n")
@@ -1817,16 +1813,20 @@ def main():
   if config.webhook and not config.webhook.startswith("https://"):
     parser.error("$NUTRIMAXXER_WEBHOOK must be an https:// URL")
 
-  def limit_child(cpu_seconds):
-    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 5))
-    # (RLIMIT_DATA, not RLIMIT_AS: the index is mapped into memory, and its
-    # 1.4 GB would count against an address-space limit.)
-    limit = config.memory_mb * 1024 * 1024
-    resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
-  # (limit_child(seconds) is what a search's process runs before find-expr.)
-  config.limit_child = ((lambda seconds: lambda: limit_child(seconds)) if resource
-                        else lambda seconds: None)
+  # A search's limits are set by running find-expr through prlimit (from
+  # util-linux), not by a preexec_fn: Python code run between fork and exec
+  # can deadlock in a server with threads, and a search stuck there would
+  # hold its turn forever.
+  prlimit = shutil.which("prlimit")
+  if not prlimit:
+    print("no prlimit: searches run without the --cpu-seconds and --memory-mb "
+          "limits", flush=True)
+  # (--data, not --as: the index is mapped into memory, and its 1.4 GB would
+  # count against an address-space limit.)
+  # (limits(seconds) is the start of a search's command line.)
+  config.limits = lambda seconds: [
+      prlimit, "--cpu=%d:%d" % (seconds, seconds + 5),
+      "--data=%d" % (config.memory_mb * 1024 * 1024), "--"] if prlimit else []
   state_dir = os.path.dirname(os.path.abspath(config.index))
   if config.log is None:
     config.log = os.path.join(state_dir, "searches.jsonl")

@@ -161,7 +161,7 @@ int main(int argc, char *argv[]) {
 
   // Lookahead for long patterns (see SearchDriver::set_lookahead). It holds
   // results until the search stops, so it's only on with a node limit
-  // (NUTRIMATIC_MAX_NODES, which cgi-search.py sets). On the full English
+  // (NUTRIMATIC_MAX_NODES, which nutrimaxxer.py sets). On the full English
   // Wikipedia index with 1M nodes, cost 0.15 found 83.8% of 15-40 letter
   // cluephrases with 30% of their letters unknown (68.3% without), ranked
   // 57.8% of real hunt cases with 25% of letters unknown first (54.7%), and

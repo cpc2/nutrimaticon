@@ -9,3 +9,6 @@ __pycache__
 *.index
 *.xml
 *.xml.bz2
+
+# Local editor/agent settings
+.claude/

@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 # GENERAL BUILD / DEPENDENCY STRATEGY
-# - Use Mise (mise.jdx.dev) to get Python and make a venv (see .mise.toml)
+# - Use Mise (mise.jdx.dev) to get Python and make a venv (see mise.toml)
 # - Use pip (pypi.org) in that venv to install Python tools (conan, cmake, etc)
 # - Use Conan (conan.io) to install C++ dependencies (openfst, etc)
 # - Use Meson (mesonbuild.com) and Ninja (ninja-build.org) to build C++

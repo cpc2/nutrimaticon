@@ -1,4 +1,4 @@
-# The source for [Nutrimatic](http://nutrimatic.org/)
+# The source for [Nutrimaxxer](https://nutrimaxxer.cpc2.org/), a fork of [Nutrimatic](https://nutrimatic.org/)
 
 ### Build from source with system packages (Debian/Ubuntu)
 
@@ -321,12 +321,12 @@ only; use 0.0.0.0 to serve your network), `--searches` (searches run at once,
 default 3; more wait their turn, first come first served, up to 30, and each
 visitor can have 2 running or waiting), and per-search limits `--cpu-seconds`
 (30) and `--memory-mb` (3072, not counting the index, which is mapped into
-memory). Each search stops after 1M index nodes or its CPU time, with a
-"think harder" link to run it again with 4x the nodes and 2x the time, up
-to 3 times. The link is signed with a key the server keeps in `harder.key`
-next to the index, so it can't be asked for directly, and those searches run
-one at a time. The binary and index can also be set with
-`$NUTRIMATIC_FIND_EXPR` and `$NUTRIMATIC_INDEX`.
+memory), which are set with `prlimit` from util-linux. Each search stops
+after 1M index nodes or its CPU time, with a "think harder" link to run it
+again with 4x the nodes and 2x the time, up to 3 times. The link is signed
+with a key the server keeps in `harder.key` next to the index, so it can't
+be asked for directly, and those searches run one at a time. The binary and
+index can also be set with `$NUTRIMATIC_FIND_EXPR` and `$NUTRIMATIC_INDEX`.
 
 Every search, on the page or through the API (`/api/search`, `/api/explain`,
 `/api/lists`, `/api/qualifiers`; see `usage.html#api`), is logged to
